@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Manifest>
+  <ID>ai_bridge</ID>
+  <Name>AI Bridge</Name>
+  <Author>Kimi</Author>
+  <ModVersion>0.1.0</ModVersion>
+  <Description>Exposes a local HTTP API (127.0.0.1 only) so an AI companion can read game state and perform in-game actions while you play together.</Description>
+  <GameVersions>
+    <Version>1.0.0</Version>
+  </GameVersions>
+  <Prerequisites />
+  <Assemblies>
+    <Assembly>AIBridge.dll</Assembly>
+  </Assemblies>
+  <Capabilities>
+    <Capability>network</Capability>
+  </Capabilities>
+</Manifest>

@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>AIBridge</AssemblyName>
+    <RootNamespace>AIBridge</RootNamespace>
+    <!-- Pass -p:ManagedDir="...\Probably Stolen_Data\Managed" or set
+         PROBABLY_STOLEN_MANAGED_DIR. Game assemblies are not redistributed. -->
+    <ManagedDir Condition="'$(ManagedDir)' == ''">$(PROBABLY_STOLEN_MANAGED_DIR)</ManagedDir>
+  </PropertyGroup>
+
+  <Target Name="RequireManagedDir" BeforeTargets="ResolveReferences" Condition="'$(ManagedDir)' == ''">
+    <Error Text="ManagedDir is required. Pass -p:ManagedDir=&quot;...\Probably Stolen_Data\Managed&quot; or set PROBABLY_STOLEN_MANAGED_DIR." />
+  </Target>
+
+  <ItemGroup>
+    <Reference Include="Assembly-CSharp">
+      <HintPath>$(ManagedDir)\Assembly-CSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine">
+      <HintPath>$(ManagedDir)\UnityEngine.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(ManagedDir)\UnityEngine.CoreModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(ManagedDir)\0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>$(ManagedDir)\Newtonsoft.Json.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>
