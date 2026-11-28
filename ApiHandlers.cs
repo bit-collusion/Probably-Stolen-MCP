@@ -1,0 +1,1130 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using Newtonsoft.Json.Linq;
+
+namespace AIBridge
+{
+    /// <summary>
+    /// Routes API requests to game state reads / actions.
+    /// Always executed on the Unity main thread (via BridgeBehaviour.Update).
+    /// Uses direct references to public game types only; one literal-name
+    /// private field lookup (allowed, free of capabilities).
+    /// </summary>
+    public static class ApiHandlers
+    {
+        private static readonly FieldInfo clientGridInvField =
+            typeof(StoreClientInstance).GetField("gridInv",
+                BindingFlags.NonPublic | BindingFlags.Instance);
+
+        private static readonly FieldInfo storeGridInvField =
+            typeof(PlayerStore).GetField("gridInv",
+                BindingFlags.NonPublic | BindingFlags.Instance);
+
+        /// <summary>All player-owned grids: the store inventory plus the private gridInv.</summary>
+        private static IEnumerable<GameGridInventory> GetPlayerGrids(PlayerStore ps)
+        {
+            GameGridInventory store = null;
+            try { store = ps.GetStoreInventory(); } catch { }
+            if (store != null) yield return store;
+
+            GameGridInventory grid = null;
+            try { grid = storeGridInvField?.GetValue(ps) as GameGridInventory; } catch { }
+            if (grid != null && !ReferenceEquals(grid, store)) yield return grid;
+        }
+
+        /// <summary>
+        /// Items directly in an inventory plus everything reachable through
+        /// child storages (containers like the storage box hold their own grids).
+        /// </summary>
+        private static IEnumerable<GameItem> EnumerateItemsRecursive(GraphNodeStorage node, int depth)
+        {
+            if (node == null || depth > 10) yield break;
+            var inv = node as GameInventory;
+            if (inv != null)
+            {
+                List<GameItem> items = null;
+                try { items = inv.childItems; } catch { }
+                if (items != null)
+                    foreach (var item in items)
+                        if (item != null) yield return item;
+            }
+            List<GraphNodeStorage> children = null;
+            try { children = node.children; } catch { }
+            if (children != null)
+                foreach (var child in children)
+                    foreach (var item in EnumerateItemsRecursive(child, depth + 1))
+                        yield return item;
+
+            // items inside containers: an item can itself parent storages
+            if (inv != null)
+            {
+                List<GameItem> items2 = null;
+                try { items2 = inv.childItems; } catch { }
+                if (items2 != null)
+                    foreach (var item in items2)
+                    {
+                        if (item == null) continue;
+                        List<GraphNodeStorage> itemKids = null;
+                        try { itemKids = item.children; } catch { }
+                        if (itemKids != null)
+                            foreach (var k in itemKids)
+                                foreach (var sub in EnumerateItemsRecursive(k, depth + 1))
+                                    yield return sub;
+                    }
+            }
+        }
+
+        /// <summary>
+        /// All items the player owns, from the ItemTracker registry
+        /// (inventories are plain C# objects with no scene presence, so we
+        /// track GameItem.Create instead).
+        /// </summary>
+        private static IEnumerable<GameItem> GetAllPlayerItems(PlayerStore ps)
+        {
+            foreach (var item in ItemTracker.All())
+            {
+                if (item == null) continue;
+                bool owned;
+                try { owned = ps.IsPlayerOwnThisItem(item.identifier); }
+                catch { continue; }
+                if (owned) yield return item;
+            }
+        }
+
+        public static (int, string) Dispatch(BridgeRequest req)
+        {
+            switch (req.Path)
+            {
+                case "api/state": return Ok(BuildState());
+                case "api/inventory": return Ok(BuildInventory());
+                case "api/client": return Ok(BuildClient());
+                case "api/queue": return Ok(BuildQueue());
+                case "api/bargain": return Ok(BuildBargain());
+                case "api/dialogue": return Ok(BuildDialogue());
+                case "api/newgame": return Ok(BuildNewGame());
+                case "api/day_summary": return Ok(BuildDaySummary());
+                // Same in-game implementation as the "mod-scan ai_bridge" console command.
+                case "api/modscan": return Ok(new JObject { ["mod"] = "ai_bridge", ["report"] = ModSecurityDebug.Scan("ai_bridge") });
+                case "api/debug/inventory": return Ok(BuildDebugInventory());
+                case "api/debug/grids": return Ok(BuildDebugGrids());
+                case "api/debug/zones": return Ok(BuildDebugZones());
+                case "api/action":
+                    if (req.Method != "POST") return (405, Err("POST required"));
+                    return DoAction(req.Body);
+                default:
+                    return (404, Err("unknown endpoint"));
+            }
+        }
+
+        // ---------- state ----------
+
+        private static JObject BuildState()
+        {
+            var o = new JObject();
+            bool hasRun = PlayerStore.IsInstanceExist();
+            o["hasRun"] = hasRun;
+            if (!hasRun) { o["scene"] = "no_store"; return o; }
+
+            var ps = PlayerStore.Instance;
+            o["storeName"] = ps.storeName;
+            o["playerName"] = ps.playerName;
+            o["storeState"] = Safe(() => ps.storeState.ToString());
+            o["cash"] = Safe(() => ps.GetCash());
+            o["wildFavor"] = ps.wildFavor;
+            o["dayUntilRent"] = ps.dayUntilRent;
+            o["rentValue"] = ps.rentValue;
+            o["dayUntilLoan"] = ps.dayUntilLoan;
+            o["loanValue"] = ps.loanValue;
+            o["runNumber"] = ps.runNumber;
+            o["attractiveness"] = Safe(() => ps.GetCurrentStoreAttractiveness());
+            o["totalEstimatedValue"] = Safe(() => ps.GetTotalEstimatedValue());
+            o["clientQueueCount"] = Safe(() => ps.GetClientInQueueCount());
+            o["clientPresent"] = Safe(() => ps.IsClientPresent());
+            o["canNextClient"] = Safe(() => ps.CanNextClient());
+            o["canEndDay"] = Safe(() => ps.CanEndDay());
+            o["canDismissClient"] = Safe(() => ps.CanDismissCurrentClient());
+            o["dialogueActive"] = Safe(() =>
+            {
+                var dm = DialogUIManager.Instance;
+                return (object)(dm != null && dm.currentDialog != null && !dm.IsCurrentDialogEnd());
+            });
+
+            try
+            {
+                var date = StoreDate.GetDateToday();
+                o["date"] = $"{date.year}-{date.month:D2}-{date.day:D2}";
+            }
+            catch { /* date system not up yet */ }
+
+            var reps = new JObject();
+            try
+            {
+                reps["lowerLevel"] = StoreReputation.GetLLReputation();
+                reps["upperLevel"] = StoreReputation.GetULReputation();
+                reps["security"] = StoreReputation.GetSecReputation();
+                reps["blackMarket"] = StoreReputation.GetBMReputation();
+                reps["revolution"] = StoreReputation.GetRevReputation();
+            }
+            catch { }
+            o["reputation"] = reps;
+
+            try
+            {
+                if (ps.IsClientPresent())
+                    o["currentClient"] = BuildClientSummary(ps);
+            }
+            catch (Exception e) { o["currentClientError"] = e.Message; }
+
+            try
+            {
+                var negItem = ps.GetCurrentlyNegociatedItem();
+                if (negItem != null)
+                    o["negotiatedItem"] = ItemToJson(negItem);
+            }
+            catch { /* negotiation system not up yet */ }
+
+            return o;
+        }
+
+        private static JObject BuildInventory()
+        {
+            var items = new JArray();
+            if (PlayerStore.IsInstanceExist())
+                foreach (var item in GetAllPlayerItems(PlayerStore.Instance))
+                    items.Add(ItemToJson(item));
+            return new JObject { ["items"] = items, ["count"] = items.Count };
+        }
+
+        private static JObject BuildClient()
+        {
+            if (!PlayerStore.IsInstanceExist() || !PlayerStore.Instance.IsClientPresent())
+                return new JObject { ["present"] = false };
+            return BuildClientSummary(PlayerStore.Instance);
+        }
+
+        // Bargain option availability + success odds for the current client.
+        // Type direction (verified in IL): Discount/Markup apply when the client
+        // is BUYING from the player; BuyingMarkup/BuyingDiscount when the client
+        // is SELLING to the player.
+        private static readonly int[] BargainPercents = { 5, 10, 15, 20, 25, 30 };
+
+        private static JObject BuildBargain()
+        {
+            var o = new JObject { ["available"] = false };
+            var bm = BargainUIManager.Instance;
+            if (bm == null) { o["error"] = "bargain manager not available"; return o; }
+            try
+            {
+                o["available"] = true;
+                o["clientBuying"] = Safe(() => (object)(PlayerStore.IsInstanceExist()
+                    && PlayerStore.Instance.currentClientInstance != null
+                    && PlayerStore.Instance.currentClientInstance.GetClientBlueprint() != null
+                    && PlayerStore.Instance.currentClientInstance.GetClientBlueprint().IsClientBuying()));
+                o["clientSelling"] = Safe(() => (object)(PlayerStore.IsInstanceExist()
+                    && PlayerStore.Instance.currentClientInstance != null
+                    && PlayerStore.Instance.currentClientInstance.GetClientBlueprint() != null
+                    && PlayerStore.Instance.currentClientInstance.GetClientBlueprint().IsClientSelling()));
+
+                JObject Opt(string name, Func<bool> can, BargainType type)
+                {
+                    var opt = new JObject { ["can"] = Safe(() => (object)can()) };
+                    var chances = new JObject();
+                    var leave = new JObject();
+                    foreach (int p in BargainPercents)
+                    {
+                        chances[p.ToString()] = Safe(() => (object)bm.GetBargainSuccessChance(type, p));
+                        leave[p.ToString()] = Safe(() => (object)bm.GetBargainLeaveChance(type, p));
+                    }
+                    opt["successChance"] = chances;
+                    opt["leaveChance"] = leave;
+                    return opt;
+                }
+
+                o["discount"] = Opt("discount", bm.CanOfferDiscount, BargainType.Discount);
+                o["markup"] = Opt("markup", bm.CanOfferMarkup, BargainType.Markup);
+                o["buying_markup"] = Opt("buying_markup", bm.CanOfferBuyingMarkup, BargainType.BuyingMarkup);
+                o["buying_discount"] = Opt("buying_discount", bm.CanDemandBuyingDiscount, BargainType.BuyingDiscount);
+                o["blackmail"] = new JObject
+                {
+                    ["can"] = Safe(() => (object)bm.CanBlackmail()),
+                    ["successChance"] = new JObject { ["0"] = Safe(() => (object)bm.GetBargainSuccessChance(BargainType.Blackmail, 0)) }
+                };
+                o["threaten"] = new JObject
+                {
+                    ["can"] = Safe(() => (object)bm.CanThreatenAug()),
+                    ["successChance"] = new JObject { ["0"] = Safe(() => (object)bm.GetBargainSuccessChance(BargainType.Threaten, 0)) }
+                };
+            }
+            catch (Exception e) { o["error"] = e.Message; }
+            return o;
+        }
+
+        // Current dialogue state + the line being shown, so an agent can
+        // read and advance conversations without any screen interaction.
+        private static JObject BuildDialogue()
+        {
+            var o = new JObject { ["active"] = false };
+            var dm = DialogUIManager.Instance;
+            if (dm == null) { o["error"] = "dialogue manager not available"; return o; }
+            try
+            {
+                // isConversationActiveFlag proved unreliable (stays 0 during
+                // real conversations); a dialog with text that hasn't ended
+                // is the practical definition of "active".
+                bool end = false;
+                try { end = dm.IsCurrentDialogEnd(); } catch { }
+                o["active"] = dm.currentDialog != null && !end;
+                o["waitingAdvance"] = dm.isWaitingForManualAdvance;
+                o["skipping"] = dm.isSkipCurrentDialog;
+                o["isEnd"] = Safe(() => (object)dm.IsCurrentDialogEnd());
+                o["isChoice"] = Safe(() => (object)dm.IsChoice());
+                var dlg = dm.currentDialog;
+                if (dlg != null)
+                {
+                    string txt = null, ttl = null;
+                    // text/plainText are RichTextBuilder; ToString() yields the line.
+                    try { ttl = dlg.title != null ? dlg.title.ToString() : null; } catch { }
+                    try
+                    {
+                        var pt = dlg.plainText != null ? dlg.plainText.ToString() : null;
+                        txt = !string.IsNullOrEmpty(pt) ? pt
+                            : (dlg.text != null ? dlg.text.ToString() : null);
+                    }
+                    catch { }
+                    // strip rich-text tags (<u><b>...) for clean AI consumption
+                    if (ttl != null) ttl = System.Text.RegularExpressions.Regex.Replace(ttl, "<[^>]+>", "");
+                    if (txt != null) txt = System.Text.RegularExpressions.Regex.Replace(txt, "<[^>]+>", "");
+                    o["title"] = ttl;
+                    o["text"] = txt;
+                    // Strongly typed tuple access: computed reflection is refused by the Workshop scanner.
+                    try
+                    {
+                        var choicesArr = new JArray();
+                        if (dlg.choices != null)
+                        {
+                            int ci = 0;
+                            foreach (var c in dlg.choices)
+                            {
+                                string ct = c.Item2?.plainText?.ToString();
+                                if (ct != null) ct = System.Text.RegularExpressions.Regex.Replace(ct, "<[^>]+>", "");
+                                bool enabled = true;
+                                try { enabled = dlg.IsChoiceEnabledAt(ci); } catch { }
+                                choicesArr.Add(new JObject
+                                {
+                                    ["index"] = ci,
+                                    ["text"] = ct,
+                                    ["enabled"] = enabled
+                                });
+                                ci++;
+                            }
+                        }
+                        o["choices"] = choicesArr;
+                    }
+                    catch { }
+                }
+            }
+            catch (Exception e) { o["error"] = e.Message; }
+            return o;
+        }
+
+        private static string StripTags(string s)
+        {
+            return s == null ? null : System.Text.RegularExpressions.Regex.Replace(s, "<[^>]+>", "");
+        }
+
+        // ---------- new game ----------
+
+        private static JObject BuildNewGame()
+        {
+            var o = new JObject();
+            o["inMainMenu"] = MainMenuUIController.Instance != null && !PlayerStore.IsInstanceExist();
+            o["difficulties"] = new JArray();
+            o["perks"] = new JArray();
+            try
+            {
+                var diffs = new JArray();
+                foreach (var d in Difficulty.GetAll())
+                {
+                    diffs.Add(new JObject
+                    {
+                        ["id"] = d.id,
+                        ["title"] = StripTags(d.GetTitle()),
+                        ["subtitle"] = StripTags(d.GetSubtitle()),
+                        ["hardMode"] = d.IsAtLeast(Difficulty.HARD)
+                    });
+                }
+                o["difficulties"] = diffs;
+            }
+            catch (Exception e) { o["difficultiesError"] = e.Message; }
+            try
+            {
+                var perks = new JArray();
+                foreach (var p in StartingPerkList.AllPerkDefinitionsWithMods())
+                {
+                    perks.Add(new JObject
+                    {
+                        ["id"] = p.id,
+                        ["cost"] = p.cost,
+                        ["maxSlot"] = p.maxSlot,
+                        ["type"] = p.type.ToString(),
+                        ["name"] = StripTags(p.GetLocalizedDisplayName()),
+                        ["description"] = StripTags(p.GetLocalizedDescription()),
+                        ["incompatiblePerks"] = p.incompatiblePerks != null
+                            ? new JArray(p.incompatiblePerks) : new JArray()
+                    });
+                }
+                o["perks"] = perks;
+            }
+            catch (Exception e) { o["perksError"] = e.Message; }
+            try
+            {
+                var ngd = NewGameData.Instance;
+                if (ngd != null)
+                {
+                    o["current"] = new JObject
+                    {
+                        ["difficultyId"] = ngd.difficultyId,
+                        ["skipIntro"] = ngd.skipIntro,
+                        ["endlessMode"] = ngd.endlessMode,
+                        ["traits"] = ngd.startingPerks != null
+                            ? new JArray(ngd.startingPerks.Select(p => p.id)) : new JArray()
+                    };
+                }
+            }
+            catch { }
+            return o;
+        }
+
+        // ---------- day summary (end-of-day P&L) ----------
+
+        // Dump the item ids sitting in every counter zone (debugging the
+        // exact semantics of each EmporiumEntry inventory element).
+        private static JObject BuildDebugZones()
+        {
+            var o = new JObject();
+            var emp = EmporiumEntry.Instance;
+            if (emp == null) { o["error"] = "no emporium"; return o; }
+            void Dump(string name, GameInventory grid)
+            {
+                var arr = new JArray();
+                try
+                {
+                    if (grid != null && grid.childItems != null)
+                        foreach (var it in grid.childItems)
+                            if (it != null)
+                                arr.Add(new JObject
+                                {
+                                    ["id"] = it.identifier,
+                                    ["baseValue"] = Safe(() => it.GetBaseValue()),
+                                    ["owned"] = PlayerStore.IsInstanceExist() &&
+                                                PlayerStore.Instance.IsPlayerOwnThisItem(it.identifier)
+                                });
+                }
+                catch (Exception e) { o[name + "Error"] = e.Message; }
+                o[name] = arr;
+            }
+            Dump("frontInv", emp.frontInvinvElement);
+            Dump("backInv", emp.backInvinvElement);
+            Dump("backCounter", emp.backInvinvElementCounter);
+            Dump("playerInv", emp.invElement);
+            Dump("showcase", emp.showcaseElement);
+            Dump("response", emp.responseInventory);
+            return o;
+        }
+
+        private static JObject BuildDaySummary()
+        {
+            var o = new JObject();
+            if (!PlayerStore.IsInstanceExist()) { o["error"] = "no run loaded"; return o; }
+            var ps = PlayerStore.Instance;
+            o["cash"] = Safe(() => ps.GetCash());
+            try { var date = StoreDate.GetDateToday(); o["date"] = $"{date.year}-{date.month:D2}-{date.day:D2}"; } catch { }
+            o["storeState"] = Safe(() => ps.storeState.ToString());
+            o["endOfDayUIOpen"] = Safe(() => (object)(EndOfDayUIManager.Instance != null && EndOfDayUIManager.Instance.IsOpen));
+            try
+            {
+                var rs = ps.runStats;
+                if (rs != null)
+                {
+                    o["stats"] = new JObject
+                    {
+                        ["salesToday"] = rs.salesToday,
+                        ["totalSales"] = rs.totalSales,
+                        ["itemsSold"] = rs.itemsSold,
+                        ["stockSpent"] = rs.stockSpent,
+                        ["rentPaid"] = rs.rentPaid,
+                        ["powerSpent"] = rs.powerSpent,
+                        ["janitorialSpent"] = rs.janitorialSpent,
+                        ["insuranceSpent"] = rs.insuranceSpent,
+                        ["vendingIncome"] = rs.vendingIncome,
+                        ["customersServed"] = rs.customersServed,
+                        ["bestDaySales"] = rs.bestDaySales,
+                        ["bestDay"] = rs.bestDay,
+                        ["biggestSaleItem"] = rs.biggestSaleItem,
+                        ["biggestSaleValue"] = rs.biggestSaleValue,
+                        ["netWorthByDay"] = rs.netWorthByDay != null ? new JArray(rs.netWorthByDay) : null,
+                        ["creditsByDay"] = rs.creditsByDay != null ? new JArray(rs.creditsByDay) : null
+                    };
+                }
+            }
+            catch (Exception e) { o["statsError"] = e.Message; }
+            var services = new JArray();
+            int nightly = 0;
+            try
+            {
+                foreach (var s in ps.storeService)
+                {
+                    if (s == null) continue;
+                    if (s.unlocked && s.isUsing) nightly += s.cost;
+                    services.Add(new JObject
+                    {
+                        ["id"] = s.id,
+                        ["name"] = s.displayName,
+                        ["cost"] = s.cost,
+                        ["unlocked"] = s.unlocked,
+                        ["isUsing"] = s.isUsing,
+                        ["mandatory"] = s.isMandatory
+                    });
+                }
+            }
+            catch (Exception e) { o["servicesError"] = e.Message; }
+            o["services"] = services;
+            o["nightlyServiceCost"] = nightly;
+            o["rentDueInDays"] = ps.dayUntilRent;
+            o["rentValue"] = ps.rentValue;
+            o["loanDueInDays"] = ps.dayUntilLoan;
+            o["loanValue"] = ps.loanValue;
+            return o;
+        }
+
+        private static JObject BuildQueue()
+        {
+            var o = new JObject();
+            if (!PlayerStore.IsInstanceExist()) { o["queue"] = new JArray(); return o; }
+            var arr = new JArray();
+            try
+            {
+                var mgr = PlayerStore.Instance.storeClientManager;
+                if (mgr != null)
+                {
+                    foreach (var client in mgr.GetClientStack())
+                    {
+                        if (client == null) continue;
+                        arr.Add(new JObject
+                        {
+                            ["name"] = client.displayName,
+                            ["id"] = client.identifier,
+                            ["faction"] = client.clientFaction,
+                            ["intent"] = client.clientIntent.ToString()
+                        });
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                return new JObject { ["queue"] = arr, ["warning"] = e.Message };
+            }
+            o["queue"] = arr;
+            o["count"] = arr.Count;
+            return o;
+        }
+
+        private static JObject BuildClientSummary(PlayerStore ps)
+        {
+            var o = new JObject { ["present"] = true };
+            var instance = ps.currentClientInstance;
+            if (instance == null) return o;
+
+            StoreClient client = instance.GetClientBlueprint();
+            if (client != null)
+            {
+                o["name"] = client.displayName;
+                o["id"] = client.identifier;
+                o["faction"] = client.clientFaction;
+                o["intent"] = client.clientIntent.ToString();
+                o["isBuying"] = Safe(() => client.IsClientBuying());
+                o["isSelling"] = Safe(() => client.IsClientSelling());
+                o["cash"] = client.clientCash;
+                o["budget"] = Safe(() => client.GetBudget());
+                o["dismissable"] = client.dismissable;
+                o["isWanted"] = Safe(() => client.IsWanted());
+                o["isBargainAvailable"] = client.isBargainAvailable;
+                o["isBusinessComplete"] = client.isBusinessComplete;
+                o["buyPriceModifier"] = JToken.FromObject(client.buyPriceModifier);
+                o["sellPriceModifier"] = JToken.FromObject(client.sellPriceModifier);
+                // What the client wants to buy (BUY intent): item ids / tags.
+                var wantIds = new JArray();
+                try
+                {
+                    if (client.clientBuyingIdList != null)
+                        foreach (var s in client.clientBuyingIdList)
+                            if (!string.IsNullOrEmpty(s)) wantIds.Add(s);
+                }
+                catch { }
+                o["buyingIdList"] = wantIds;
+                var wantTags = new JArray();
+                try
+                {
+                    if (client.clientBuyingTagList != null)
+                        foreach (var t in client.clientBuyingTagList)
+                            wantTags.Add(t.ToString());
+                }
+                catch { }
+                o["buyingTagList"] = wantTags;
+            }
+
+            // Customer's goods for sale live on frontInvinvElement (display
+            // zone). backInvinvElement is the NEGOTIATION zone: it only holds
+            // an item after select_item moves one there, so reading it here
+            // made every seller look empty-handed.
+            var items = new JArray();
+            try
+            {
+                var emp = EmporiumEntry.Instance;
+                if (emp != null && emp.frontInvinvElement != null)
+                    foreach (var item in emp.frontInvinvElement.childItems)
+                        if (item != null) items.Add(ItemToJson(item));
+            }
+            catch { }
+            if (items.Count == 0)
+            {
+                try
+                {
+                    var grid = clientGridInvField?.GetValue(instance) as GameGridInventory;
+                    if (grid != null)
+                        foreach (var item in grid.childItems)
+                            if (item != null) items.Add(ItemToJson(item));
+                }
+                catch { }
+            }
+            o["items"] = items;
+
+            // negotiation zone contents (items moved there by select_item)
+            var playerCounter = new JArray();
+            try
+            {
+                var emp = EmporiumEntry.Instance;
+                if (emp != null && emp.backInvinvElement != null)
+                    foreach (var item in emp.backInvinvElement.childItems)
+                        if (item != null) playerCounter.Add(ItemToJson(item));
+            }
+            catch { }
+            o["playerCounterItems"] = playerCounter;
+
+            // currently selected / negotiated item, if any
+            try
+            {
+                if (ps.currentNegociatedItem != null)
+                    o["negotiatedItem"] = ItemToJson(ps.currentNegociatedItem);
+            }
+            catch { }
+            return o;
+        }
+
+        private static JObject ItemToJson(GameItem item)
+        {
+            var o = new JObject
+            {
+                ["uid"] = item.GetUniqueID(),
+                ["id"] = item.identifier,
+                ["name"] = item.GetDisplayName(false),
+                ["units"] = item.unitCount,
+                ["baseValue"] = item.GetBaseValue(),
+                ["negotiatedValue"] = item.GetNegociatedValue(),
+                ["refreshedValue"] = Safe(() => item.GetRefreshedValue()),
+                ["owned"] = PlayerStore.IsInstanceExist() &&
+                            PlayerStore.Instance.IsPlayerOwnThisItem(item.identifier)
+            };
+            // expose active tags so buyers' buyingTagList can be matched
+            var tags = new JArray();
+            try
+            {
+                var dict = item.state?.dict;
+                if (dict != null)
+                    foreach (var kv in dict)
+                        if (item.IsTag(kv.Key)) tags.Add(kv.Key);
+            }
+            catch { }
+            o["tags"] = tags;
+            return o;
+        }
+
+        // ---------- actions ----------
+
+        private static (int, string) DoAction(string body)
+        {
+            try { return DoActionChecked(body); }
+            catch (Exception e) when (e is InvalidCastException || e is FormatException || e is OverflowException)
+            {
+                return (400, Err("invalid parameters: " + e.Message));
+            }
+        }
+
+        private static (int, string) DoActionChecked(string body)
+        {
+            JObject cmd;
+            try { cmd = JObject.Parse(string.IsNullOrWhiteSpace(body) ? "{}" : body); }
+            catch { return (400, Err("invalid json body")); }
+
+            string action = cmd.Value<string>("action") ?? "";
+            // new_game is the one action that must work WITHOUT a run (main menu)
+            if (!PlayerStore.IsInstanceExist() && action != "new_game")
+                return (409, Err("no run loaded"));
+            // NB: PlayerStore.Instance lazily CREATES a store (and NREs in the
+            // main menu) -- never touch it for new_game.
+            var ps = action == "new_game" ? null : PlayerStore.Instance;
+
+            string result;
+            switch (action)
+            {
+                case "new_game": {
+                    // Zero-screen run bootstrap. Mirrors the menu flow but
+                    // skips the perks/difficulty windows entirely:
+                    //   NewGameData.HardReset -> set fields -> CloseNewGameMenu
+                    //   + StartNewGameClick (blackscreen -> LoadScene).
+                    if (PlayerStore.IsInstanceExist())
+                        return (409, Err("already in a run; return to main menu first"));
+                    var menu = MainMenuUIController.Instance;
+                    if (menu == null) return (409, Err("main menu not available"));
+
+                    string diffId = cmd.Value<string>("difficulty") ?? Difficulty.NORMAL;
+                    var diff = Difficulty.Get(diffId);
+                    if (diff == null)
+                        return (400, Err("unknown difficulty: " + diffId + " (see api/newgame)"));
+
+                    var perkIds = (cmd["traits"] as JArray)?.Select(t => t.ToString()).ToList()
+                                  ?? new List<string>();
+                    var perks = new List<StartingPerk>();
+                    // GetPerkById touches PlayerStore.Instance (NRE in menu);
+                    // the directory list is menu-safe (proven by api/newgame).
+                    var catalog = StartingPerkList.AllPerkDefinitionsWithMods();
+                    foreach (var pid in perkIds)
+                    {
+                        var p = catalog.FirstOrDefault(x => x.id == pid);
+                        if (p == null) return (400, Err("unknown perk: " + pid));
+                        perks.Add(p);
+                    }
+                    // mirror NewGamePerksUI.CanStart: points <= 3, count <= 4+maxSlot
+                    int used = perks.Sum(p => p.cost);
+                    int maxCount = 4 + perks.Sum(p => p.maxSlot);
+                    if (used > 3)
+                        return (400, Err("perk point budget exceeded: " + used + " > 3"));
+                    if (perks.Count > maxCount)
+                        return (400, Err("too many perks: " + perks.Count + " > " + maxCount));
+                    foreach (var p in perks)
+                    {
+                        if (p.incompatiblePerks == null) continue;
+                        var clash = perks.FirstOrDefault(q => p.incompatiblePerks.Contains(q.id));
+                        if (clash != null)
+                            return (400, Err("incompatible perks: " + p.id + " vs " + clash.id));
+                    }
+
+                    NewGameData.HardReset();
+                    var ngd = NewGameData.Instance;
+                    ngd.difficultyId = diff.id;
+                    ngd.hardMode = diff.IsAtLeast(Difficulty.HARD);
+                    ngd.skipIntro = cmd.Value<bool?>("skipIntro") ?? false;
+                    ngd.endlessMode = cmd.Value<bool?>("endless") ?? false;
+                    ngd.startingPerks.Clear();
+                    foreach (var p in perks) ngd.startingPerks.Add(p);
+
+                    // StartNewGameClick forces skipIntro=true while the lock
+                    // object is active. When the caller explicitly asks for the
+                    // intro (story clients!), hide the lock first.
+                    if (!ngd.skipIntro && menu.skipIntroLock != null)
+                        menu.skipIntroLock.SetActive(false);
+
+                    menu.CloseNewGameMenu();
+                    menu.StartNewGameClick();
+                    result = "new game starting: difficulty=" + diff.id
+                             + " perks=[" + string.Join(",", perkIds) + "]"
+                             + " skipIntro=" + ngd.skipIntro + " endless=" + ngd.endlessMode;
+                    break;
+                }
+
+                case "clear_counter": {
+                    // Tidy the counter (mentor's advice): move every
+                    // player-owned item on the front/negotiation counters
+                    // back into the player inventory so clients have room
+                    // to place their goods.
+                    var emp = EmporiumEntry.Instance;
+                    if (emp == null) return (409, Err("no emporium scene"));
+                    int movedTotal = 0;
+                    foreach (var grid in new GameInventory[] {
+                        emp.frontInvinvElement, emp.backInvinvElement })
+                    {
+                        if (grid == null) continue;
+                        List<GameItem> list = null;
+                        try { list = grid.childItems; } catch { }
+                        if (list == null) continue;
+                        foreach (var item in list.ToArray())
+                        {
+                            if (item == null) continue;
+                            if (!ps.IsPlayerOwnThisItem(item.identifier)) continue;
+                            var slot = emp.invElement.TryFindOneValidInventorySlot(item);
+                            if (slot == null || slot.numTransfer <= 0) continue;
+                            int moved = slot.TryAcceptOnce(item.unitCount);
+                            if (moved > 0) movedTotal += moved;
+                        }
+                    }
+                    result = "counter cleared: " + movedTotal + " units";
+                    break;
+                }
+
+                case "open_shutter":
+                    // Go through StoreShutterButton.OpenShutter — the real UI path.
+                    // It runs PlayerStore.OnShutterOpened (generates the client queue),
+                    // sets storeState=OPEN, plays the shutter animation and audio.
+                    // Calling PlayerStore.OpenShutter() alone skips queue generation.
+                    if (ps.storeState != PlayerStore.StoreState.MORNING)
+                        return (409, Err("store is not in MORNING state (current: " + ps.storeState + ")"));
+                    if (!ps.CanStartDay()) return (409, Err("cannot start day now"));
+                    if (StoreShutterButton.Instance == null)
+                        return (409, Err("shutter button not available"));
+                    StoreShutterButton.Instance.OpenShutter();
+                    result = "shutter opened";
+                    break;
+
+                case "close_shutter": {
+                    // Mirror of StoreShutterButton.OnClick for the OPEN state.
+                    if (ps.storeState != PlayerStore.StoreState.OPEN)
+                        return (409, Err("store is not OPEN (current: " + ps.storeState + ")"));
+                    bool force = cmd.Value<bool?>("force") ?? false;
+                    if (!ps.CanEndDay() && !force) return (409, Err("cannot end day now"));
+                    if (StoreShutterButton.Instance == null)
+                        return (409, Err("shutter button not available"));
+                    StoreShutterButton.Instance.CloseShutter();
+                    result = "shutter close requested";
+                    break;
+                }
+
+                case "select_item": {
+                    // Move an item into the negotiation zone. The zone IS
+                    // EmporiumEntry.backInvinvElement: EmporiumEntry.Start hooks
+                    // its onSlotAddItemEndFunc to PlayerStore.AddedItemToWeightedArea,
+                    // which sets currentNegociatedItem (verified by IL xref).
+                    string id = cmd.Value<string>("id");
+                    int? index = cmd.Value<int?>("index");
+                    if (string.IsNullOrWhiteSpace(id) && !index.HasValue)
+                        return (400, Err("select_item requires a non-empty id or a non-negative index"));
+                    if (index.HasValue && index.Value < 0)
+                        return (400, Err("index must be non-negative"));
+                    if (!ps.IsClientPresent()) return (409, Err("no client present"));
+                    var emp = EmporiumEntry.Instance;
+                    if (emp == null) return (409, Err("no emporium scene"));
+                    var zone = emp.backInvinvElement;
+                    if (zone == null) return (409, Err("no negotiation zone"));
+                    GameItem found = null;
+                    GameInventory source = null;
+                    foreach (var grid in new GameInventory[] {
+                        emp.frontInvinvElement, emp.invElement, emp.backInvinvElementCounter,
+                        emp.backInvinvElement })
+                    {
+                        if (grid == null) continue;
+                        List<GameItem> list = null;
+                        try { list = grid.childItems; } catch { }
+                        if (list == null) continue;
+                        GameItem cand = null;
+                        if (id != null) cand = list.FirstOrDefault(i => i != null && i.identifier == id);
+                        else if (index.HasValue) cand = (index.Value >= 0 && index.Value < list.Count) ? list[index.Value] : null;
+                        if (cand != null) { found = cand; source = grid; break; }
+                    }
+                    if (found == null) return (404, Err("item not found on counters/inventory"));
+                    // Canonical placement path (same as GraphUtils.TryAcceptAll):
+                    // find a valid slot in the zone, then let the slot accept it.
+                    var slot = zone.TryFindOneValidInventorySlot(found);
+                    if (slot == null || slot.numTransfer <= 0)
+                        return (409, Err("no valid slot in negotiation zone"));
+                    int moved = slot.TryAcceptOnce(found.unitCount);
+                    if (moved <= 0)
+                        return (409, Err("slot refused the item"));
+                    result = "item selected: " + found.identifier + " x" + moved;
+                    break;
+                }
+
+                case "unselect_item": {
+                    // Move the negotiated item out of the negotiation zone,
+                    // back to the client-side counter display.
+                    if (!ps.IsClientPresent()) return (409, Err("no client present"));
+                    var emp = EmporiumEntry.Instance;
+                    if (emp == null) return (409, Err("no emporium scene"));
+                    var zone = emp.backInvinvElement;
+                    if (zone == null) return (409, Err("no negotiation zone"));
+                    List<GameItem> list = null;
+                    try { list = zone.childItems; } catch { }
+                    GameItem cur = (list != null) ? list.FirstOrDefault(i => i != null) : null;
+                    if (cur == null) return (409, Err("negotiation zone empty"));
+                    var target = (GameInventory)emp.frontInvinvElement ?? emp.invElement;
+                    var slot = target.TryFindOneValidInventorySlot(cur);
+                    if (slot == null || slot.numTransfer <= 0)
+                        return (409, Err("no valid slot to move back"));
+                    int moved = slot.TryAcceptOnce(cur.unitCount);
+                    if (moved <= 0)
+                        return (409, Err("slot refused the item"));
+                    result = "item unselected: " + cur.identifier + " x" + moved;
+                    break;
+                }
+
+                case "bargain": {
+                    string type = (cmd.Value<string>("type") ?? "").ToLowerInvariant();
+                    int percent = cmd.Value<int?>("percent") ?? 10;
+                    var validTypes = new[] { "discount", "markup", "buying_markup", "buying_discount", "blackmail", "threaten" };
+                    if (!validTypes.Contains(type)) return (400, Err("unknown bargain type: " + type));
+                    if (percent <= 0 || percent > 100) return (400, Err("percent must be between 1 and 100"));
+                    var bm = BargainUIManager.Instance;
+                    if (bm == null) return (409, Err("bargain manager not available"));
+                    switch (type)
+                    {
+                        case "discount":
+                            if (!bm.CanOfferDiscount()) return (409, Err("cannot offer discount now"));
+                            bm.OfferDiscount(percent); break;
+                        case "markup":
+                            if (!bm.CanOfferMarkup()) return (409, Err("cannot offer markup now"));
+                            bm.OfferMarkup(percent); break;
+                        case "buying_markup":
+                            if (!bm.CanOfferBuyingMarkup()) return (409, Err("cannot offer buying markup now"));
+                            bm.OfferBuyingMarkup(percent); break;
+                        case "buying_discount":
+                            if (!bm.CanDemandBuyingDiscount()) return (409, Err("cannot demand buying discount now"));
+                            bm.DemandBuyingDiscount(percent); break;
+                        case "blackmail":
+                            if (!bm.CanBlackmail()) return (409, Err("cannot blackmail now"));
+                            bm.Blackmail(); break;
+                        case "threaten":
+                            if (!bm.CanThreatenAug()) return (409, Err("cannot threaten now"));
+                            bm.ThreatenAug(); break;
+                    }
+                    result = "bargain offered: " + type + (type.StartsWith("buying") || type == "discount" || type == "markup" ? " " + percent + "%" : "");
+                    break;
+                }
+
+                case "dialogue_advance": {
+                    // Same as pressing SPACE in a conversation.
+                    var dm = DialogUIManager.Instance;
+                    if (dm == null || dm.currentDialog == null || dm.IsCurrentDialogEnd())
+                        return (409, Err("no active dialogue"));
+                    if (dm.IsChoice()) return (409, Err("dialogue requires a choice"));
+                    dm.OnAdvancePressed();
+                    result = "dialogue advanced";
+                    break;
+                }
+
+                case "dialogue_choice": {
+                    int? idxValue = cmd.Value<int?>("index");
+                    if (!idxValue.HasValue || idxValue.Value < 0)
+                        return (400, Err("dialogue_choice requires a non-negative index"));
+                    int idx = idxValue.Value;
+                    var dm = DialogUIManager.Instance;
+                    if (dm == null || dm.currentDialog == null || dm.IsCurrentDialogEnd())
+                        return (409, Err("no active dialogue"));
+                    if (!dm.IsChoice()) return (409, Err("current dialogue has no choice"));
+                    var choices = dm.currentDialog.choices as System.Collections.ICollection;
+                    if (choices != null && idx >= choices.Count)
+                        return (400, Err("dialogue choice index out of range: " + idx));
+                    dm.SelectChoice(idx);
+                    result = "choice selected: " + idx;
+                    break;
+                }
+
+                case "call_next":
+                    if (!ps.CanNextClient()) return (409, Err("cannot call next client now"));
+                    ps.TryCallNextClient();
+                    result = "next client called";
+                    break;
+
+                case "dismiss_client":
+                    if (!ps.IsClientPresent()) return (409, Err("no client present"));
+                    if (!ps.CanDismissCurrentClient()) return (409, Err("client not dismissable"));
+                    ps.TryPlayerDismissCurrentClient(false);
+                    result = "client dismissed";
+                    break;
+
+                case "end_day":
+                    if (ps.storeState != PlayerStore.StoreState.OPEN || !ps.CanEndDay())
+                        return (409, Err("cannot end day now; store must be OPEN with an empty queue"));
+                    ps.EndDay();
+                    result = "day ended";
+                    break;
+
+                case "sleep": {
+                    // Mirror of StoreBedroll.OnClick: only valid after EndDay
+                    // (storeState CLOSED). Opens the end-of-day summary UI.
+                    if (ps.storeState != PlayerStore.StoreState.CLOSED)
+                        return (409, Err("store not CLOSED; call end_day first"));
+                    try { PaperUIManager.Instance.CloseAllPaperUIForSleep(); } catch { }
+                    if (EndOfDayUIManager.Instance == null)
+                        return (409, Err("end-of-day UI not available"));
+                    EndOfDayUIManager.Instance.OpenUI();
+                    result = "sleep ui opened";
+                    break;
+                }
+
+                case "sleep_confirm":
+                    // Confirms the end-of-day screen: saves and advances to the
+                    // next day (game autosaves on sleep).
+                    if (ps.storeState != PlayerStore.StoreState.CLOSED)
+                        return (409, Err("store not CLOSED; call end_day first"));
+                    if (EndOfDayUIManager.Instance == null || !EndOfDayUIManager.Instance.IsOpen)
+                        return (409, Err("end-of-day UI is not open; call sleep first"));
+                    EndOfDayUIManager.Instance.OnEndDayButtonClick();
+                    result = "sleep confirmed; saving";
+                    break;
+
+                case "buy_from_table":
+                    if (!ps.IsClientPresent()) return (409, Err("no client present"));
+                    if (!ps.CanBuyItemFromTable()) return (409, Err("cannot buy from table now"));
+                    ps.BuyItemFromTable();
+                    result = "bought from table";
+                    break;
+
+                case "buy_all_from_table":
+                    if (!ps.IsClientPresent()) return (409, Err("no client present"));
+                    if (!ps.CanBuyItemFromTable()) return (409, Err("cannot buy from table now"));
+                    ps.BuyAllItemFromTable();
+                    result = "bought all from table";
+                    break;
+
+                case "sell_from_table": {
+                    bool all = cmd.Value<bool?>("all") ?? false;
+                    if (!ps.CanSellItemFromTable(all)) return (409, Err("cannot sell from table now"));
+                    ps.SellItemFromTable();
+                    result = "sold from table";
+                    break;
+                }
+
+                case "sell_all_from_table":
+                    if (!ps.CanSellItemFromTable(true)) return (409, Err("cannot sell all from table now"));
+                    ps.SellAllItemFromTable();
+                    result = "sold all from table";
+                    break;
+
+                case "accept_barter":
+                    if (!ps.IsClientPresent()) return (409, Err("no client present"));
+                    ps.AcceptBarter();
+                    result = "barter accepted";
+                    break;
+
+                case "place_sell": {
+                    int uid = cmd.Value<int?>("uid") ?? -1;
+                    if (uid < 0) return (400, Err("place_sell requires a non-negative uid"));
+                    var item = FindItem(uid);
+                    if (item == null) return (404, Err("item not found"));
+                    ps.PlacedItemForSelling(item);
+                    result = "item placed for selling";
+                    break;
+                }
+
+                case "place_buy": {
+                    int uid = cmd.Value<int?>("uid") ?? -1;
+                    if (uid < 0) return (400, Err("place_buy requires a non-negative uid"));
+                    var item = FindItem(uid);
+                    if (item == null) return (404, Err("item not found"));
+                    ps.PlacedItemForBuying(item);
+                    result = "item placed for buying";
+                    break;
+                }
+
+                default:
+                    return (400, Err("unknown action: " + action));
+            }
+
+            var response = new JObject
+            {
+                ["ok"] = true,
+                ["result"] = result,
+                ["state"] = BuildState()
+            };
+            return (200, response.ToString(Newtonsoft.Json.Formatting.None));
+        }
+
+        private static GameItem FindItem(int uid)
+        {
+            if (uid < 0 || !PlayerStore.IsInstanceExist()) return null;
+            foreach (var item in GetAllPlayerItems(PlayerStore.Instance))
+                if (item.GetUniqueID() == uid) return item;
+            return null;
+        }
+
+        private static JObject BuildDebugInventory()
+        {
+            var o = new JObject();
+            if (!PlayerStore.IsInstanceExist()) { o["hasRun"] = false; return o; }
+            var ps = PlayerStore.Instance;
+            try
+            {
+                var store = ps.GetStoreInventory();
+                o["storeInv_directCount"] = store == null ? -1 : store.childItems.Count;
+            }
+            catch (Exception e) { o["storeInv_error"] = e.Message; }
+            try
+            {
+                var grid = storeGridInvField?.GetValue(ps) as GameGridInventory;
+                o["gridInv_null"] = grid == null;
+                if (grid != null)
+                {
+                    o["gridInv_directCount"] = grid.childItems.Count;
+                    o["gridInv_childrenStorages"] = grid.children.Count;
+                }
+            }
+            catch (Exception e) { o["gridInv_error"] = e.Message; }
+            try
+            {
+                o["checkTagEmpty_count"] = ps.CheckInventoryWithTag("").Count;
+            }
+            catch (Exception e) { o["checkTag_error"] = e.Message; }
+            int total = 0;
+            foreach (var _ in GetAllPlayerItems(ps)) total++;
+            o["recursive_total"] = total;
+            return o;
+        }
+
+        private static JObject BuildDebugGrids()
+        {
+            var arr = new JArray();
+            int ownedCount = 0;
+            PlayerStore ps = PlayerStore.IsInstanceExist() ? PlayerStore.Instance : null;
+            foreach (var item in ItemTracker.All())
+            {
+                if (item == null) continue;
+                bool owned = false;
+                if (ps != null) { try { owned = ps.IsPlayerOwnThisItem(item.identifier); } catch { } }
+                if (owned) ownedCount++;
+                if (arr.Count < 20)
+                {
+                    var entry = new JObject { ["id"] = item.identifier, ["owned"] = owned };
+                    try { entry["uid"] = item.GetUniqueID(); } catch { }
+                    try
+                    {
+                        var parents = new JArray();
+                        foreach (var p in item.parents) parents.Add(p == null ? "null" : p.GetType().Name);
+                        entry["parents"] = parents;
+                    }
+                    catch { }
+                    arr.Add(entry);
+                }
+            }
+            return new JObject
+            {
+                ["tracked"] = ItemTracker.Count,
+                ["owned"] = ownedCount,
+                ["sample"] = arr
+            };
+        }
+
+        // ---------- helpers ----------
+
+        private static (int, string) Ok(JObject o) =>
+            (200, o.ToString(Newtonsoft.Json.Formatting.None));
+
+        private static string Err(string msg) =>
+            "{\"error\":\"" + BridgeServer.Escape(msg) + "\"}";
+
+        private static JToken Safe<T>(Func<T> f)
+        {
+            try { return JToken.FromObject(f()); }
+            catch { return JValue.CreateNull(); }
+        }
+    }
+}
