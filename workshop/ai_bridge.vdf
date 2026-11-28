@@ -1,0 +1,11 @@
+"workshopitem"
+{
+    "appid"            "4348910"
+    "publishedfileid"  "0"
+    "contentfolder"    "__CONTENT_FOLDER__"
+    "previewfile"      "__PREVIEW_FILE__"
+    "visibility"       "2"
+    "title"            "AI Bridge"
+    "description"      "Exposes a local HTTP+JSON API (127.0.0.1 only, port 39777) so any AI harness can read game state and play without screen capture or a local reverse-engineering toolchain. Includes new-game difficulty/perk setup, cash/rent/loan/date, inventory, customer needs and queue, bargaining odds, dialogue text, and end-of-day P&L. Actions cover the full day loop, counter cleanup, item selection, buying/selling/barter, six bargain types, dialogue advance/choice, and sleep. A dependency-free stdio MCP adapter exposes 29 standard tools; direct HTTP remains available for any language. Verified with a two-day autonomous run and a separate official-MCP-SDK full-day run (5 purchases, 4 sales, 2 bargains, then sleep). Dialogue choices are exposed but have not yet been observed in a live choice scene. Capability: network. Runs fully offline."
+    "changenote"       "First release"
+}

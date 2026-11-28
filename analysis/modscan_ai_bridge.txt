@@ -1,0 +1,24 @@
+AI Bridge (<game-install>/Mods/AIBridge; local path sanitized for publication)
+  author: "Kimi"
+  assemblies: AIBridge.dll
+  methods scanned: 147
+  declared: network
+  detected: network
+  manifest covers everything detected
+  VERIFICATION: declares network. From December 10, 2026 a Workshop mod with these loads only when the developers have verified it (trust list `verified`, by version hash or "*"); local folders are not affected. Ask for verification before publishing.
+  findings (12):
+    network: AIBridge.BridgeServer.Start -> TcpListener..ctor
+    network: AIBridge.BridgeServer.Start -> TcpListener.Start
+    network: AIBridge.BridgeServer.Stop -> TcpClient.Close
+    network: AIBridge.BridgeServer.Stop -> TcpListener.Stop
+    network: AIBridge.BridgeServer.Poll -> TcpListener.AcceptTcpClient
+    network: AIBridge.BridgeServer.Poll -> TcpClient.set_NoDelay
+    network: AIBridge.BridgeServer.Poll -> TcpListener.Pending
+    network: AIBridge.BridgeServer.Poll -> TcpClient.GetStream
+    network: AIBridge.BridgeServer.Poll -> TcpClient.get_Available
+    network: AIBridge.BridgeServer.Poll -> TcpClient.get_Connected
+    network: AIBridge.BridgeServer.Poll -> TcpClient.Close
+    network: AIBridge.BridgeServer.Respond -> TcpClient.GetStream
+  fingerprint: dfc469ce2f3386153b65fd872d438318ec3e850f4c3ce62d662e987d65530441
+    AIBridge.dll: f22ba6edaf154b2f06403732258eebffc04f99c80552519a9a562f4dd356fc48
+  trust list: None
