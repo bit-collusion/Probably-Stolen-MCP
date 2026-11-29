@@ -20,6 +20,10 @@ QUERIES = {
     "get_dialogue": ("/api/dialogue", "Read the current dialogue and any choices; rich-text tags are stripped."),
     "get_new_game_options": ("/api/newgame", "Read available difficulties, starting perks and current new-game selections."),
     "get_day_summary": ("/api/day_summary", "Read end-of-day sales, stock spending, services, rent and loan data."),
+    "get_market_events": ("/api/events", "Read active market events: shortages, surpluses, faction operations and their price effects."),
+    "get_event_calendar": ("/api/calendar", "Read forecast of upcoming store events plus rent/loan due dates."),
+    "get_wanted_list": ("/api/wanted", "Read wanted-customer posters, capture status and today's wanted visitor."),
+    "get_commissions": ("/api/commissions", "Read active faction commissions: requested items, rewards and deadlines."),
 }
 
 ACTIONS = {
@@ -58,6 +62,8 @@ ACTIONS = {
     "end_day": ("end_day", "Open the end-of-day summary after the queue is empty.", {}, []),
     "sleep": ("sleep", "Open sleep confirmation after reading the day summary.", {}, []),
     "sleep_confirm": ("sleep_confirm", "Confirm sleep and advance to the next morning.", {}, []),
+    "continue_run": ("continue_run", "From the main menu: continue the latest save.", {}, []),
+    "quit_to_menu": ("to_menu", "Quit the current run back to the main menu WITHOUT saving; sleep first to keep the day.", {}, []),
 }
 
 

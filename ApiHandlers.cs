@@ -693,6 +693,9 @@ namespace AIBridge
             }
             catch { }
             o["tags"] = tags;
+            // item types (HOUSEHOLD_GOOD etc.) so market-event price effects
+            // (NegociationData.itemType) can be matched against inventory
+            o["itemTypes"] = Safe(() => item.itemTypes);
             return o;
         }
 
