@@ -259,6 +259,9 @@ def main():
     path = args.report or ("strategy_%s_last.json" % (profile.get("name") or "run"))
     if not os.path.isabs(path):
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), path)
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=1)
     print("STRATEGY_RUN_DONE " + json.dumps({"profile": profile.get("name"), "days": len(days_out)}, ensure_ascii=False), flush=True)

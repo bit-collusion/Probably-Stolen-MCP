@@ -40,7 +40,7 @@
 - 薄 MCP server（stdio），把现有 HTTP API 包成标准 tools；不引入新逆向。
 - 面向 harness 的接入文档：工具清单、调用示例、典型玩法 prompt。
 - **验收**：用一个通用 MCP 客户端完成"开局→经营 1 天"全流程。
-- **实现**：`tools/mcp_server.py` 仅使用 Python 标准库，暴露 29 个标准工具；`HARNESS.md` 覆盖 HTTP/MCP 两种接入、配置、工具、示例与玩法 Prompt。
+- **实现**：`tools/mcp_server.py` 仅使用 Python 标准库，初始暴露 29 个标准工具（G1 后增至 35 个）；`HARNESS.md` 覆盖 HTTP/MCP 两种接入、配置、工具、示例与玩法 Prompt。
 - **实测**：官方 Python MCP SDK（协议 `2025-11-25`）从主菜单开局并经营完整 1 天，买入 5 件、卖出 4 件、议价 2 次；`salesToday=108`、`stockSpent=95`、现金 `763`，随后睡觉进入下一天。`tools/mcp_regression_last.json` 记录 `ok=true`。
 - **未覆盖**：真实对话选项仍未出现，MCP 验收计数 `choices=0`。
 

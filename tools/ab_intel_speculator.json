@@ -1,0 +1,144 @@
+{
+ "profile": "intel_speculator",
+ "days": [
+  {
+   "day": 1,
+   "cashStart": 600,
+   "cashEnd": 307,
+   "repStart": {
+    "lowerLevel": 0,
+    "upperLevel": 0,
+    "security": 0,
+    "blackMarket": 0,
+    "revolution": 0
+   },
+   "repEnd": {
+    "lowerLevel": 0,
+    "upperLevel": 0,
+    "security": 0,
+    "blackMarket": 0,
+    "revolution": 0
+   },
+   "buys": 12,
+   "sells": 0,
+   "bargainAttempts": 0,
+   "bargainLeaves": 0,
+   "intel": []
+  },
+  {
+   "day": 2,
+   "cashStart": 307,
+   "cashEnd": 339,
+   "repStart": {
+    "lowerLevel": 0,
+    "upperLevel": 0,
+    "security": 0,
+    "blackMarket": 0,
+    "revolution": 0
+   },
+   "repEnd": {
+    "lowerLevel": 0,
+    "upperLevel": 0,
+    "security": 0,
+    "blackMarket": 0,
+    "revolution": 0
+   },
+   "buys": 0,
+   "sells": 2,
+   "bargainAttempts": 1,
+   "bargainLeaves": 0,
+   "intel": []
+  },
+  {
+   "day": 3,
+   "cashStart": 339,
+   "cashEnd": 304,
+   "repStart": {
+    "lowerLevel": 0,
+    "upperLevel": 0,
+    "security": 0,
+    "blackMarket": 0,
+    "revolution": 0
+   },
+   "repEnd": {
+    "lowerLevel": 0,
+    "upperLevel": 0,
+    "security": 0,
+    "blackMarket": 0,
+    "revolution": 0
+   },
+   "buys": 2,
+   "sells": 0,
+   "bargainAttempts": 0,
+   "bargainLeaves": 0,
+   "intel": []
+  },
+  {
+   "day": 4,
+   "cashStart": 304,
+   "cashEnd": 380,
+   "repStart": {
+    "lowerLevel": 0,
+    "upperLevel": 0,
+    "security": 0,
+    "blackMarket": 0,
+    "revolution": 0
+   },
+   "repEnd": {
+    "lowerLevel": 0,
+    "upperLevel": 0,
+    "security": 0,
+    "blackMarket": 0,
+    "revolution": 0
+   },
+   "buys": 0,
+   "sells": 3,
+   "bargainAttempts": 1,
+   "bargainLeaves": 0,
+   "intel": [
+    "滞销囤货: WATER (-25%)",
+    "滞销囤货: WATER_RATION (-25%)",
+    "滞销囤货: BREVAGE (-20%)",
+    "滞销囤货: WATER_PURIFICATION_SUPPLY (-15%)"
+   ]
+  },
+  {
+   "day": 5,
+   "cashStart": 380,
+   "cashEnd": 405,
+   "repStart": {
+    "lowerLevel": 0,
+    "upperLevel": 0,
+    "security": 0,
+    "blackMarket": 0,
+    "revolution": 0
+   },
+   "repEnd": {
+    "lowerLevel": 0,
+    "upperLevel": 0,
+    "security": 0,
+    "blackMarket": 0,
+    "revolution": 0
+   },
+   "buys": 2,
+   "sells": 2,
+   "bargainAttempts": 1,
+   "bargainLeaves": 0,
+   "intel": [
+    "短缺停购待涨: FOOD (+50%)",
+    "滞销囤货: WATER (-25%)",
+    "滞销囤货: WATER_RATION (-25%)",
+    "滞销囤货: BREVAGE (-20%)",
+    "滞销囤货: WATER_PURIFICATION_SUPPLY (-15%)"
+   ]
+  }
+ ],
+ "successMetrics": {
+  "primary": "avg_daily_cash_delta",
+  "targets": {
+   "avg_daily_cash_delta": "> conservative_retail",
+   "intel_days": "> 0（至少一天利用了事件情报）",
+   "bargain_leave_rate": "< 25%"
+  }
+ }
+}
