@@ -41,10 +41,14 @@ HTTP 服务仅监听本机回环地址，不开放局域网或公网。
 | `get_dialogue` | 对话全文和选项 |
 | `get_new_game_options` | 难度、特质目录和当前开局选择 |
 | `get_day_summary` | 日结收支、服务费用、租金与贷款 |
+| `get_market_events` | 进行中的市场事件：短缺/滞销/派系行动及价格影响 |
+| `get_event_calendar` | 事件预报队列与租金/贷款到期日 |
+| `get_wanted_list` | 通缉海报、抓捕状态与当日通缉访客 |
+| `get_commissions` | 派系委托：需求物品、奖励与期限 |
 
 ### 开局与日循环
 
-`new_game`、`open_shop`、`close_shop`、`call_next_customer`、`dismiss_customer`、`clear_counter`、`end_day`、`sleep`、`sleep_confirm`。
+`new_game`、`open_shop`、`close_shop`、`call_next_customer`、`dismiss_customer`、`clear_counter`、`end_day`、`sleep`、`sleep_confirm`、`continue_run`（主菜单继续最近存档）、`quit_to_menu`（不保存退回主菜单）。
 
 ### 交易与议价
 

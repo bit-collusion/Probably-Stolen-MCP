@@ -1,0 +1,24 @@
+{
+  "name": "intel_speculator",
+  "description": "情报投机：每天早晨读 api/events + api/calendar，对滞销事件品类加价囤货（收购上限 x1.3），对预报短缺品类提前收购（x1.2），短缺进行中的品类停止买入（x0.5）等待高价卖出。",
+  "difficulty": "normal",
+  "traits": ["saving", "well_connected"],
+  "traits_rationale": "存款(+150) + 八面玲珑(全派系 +15 声望，给投机议价留惩罚余量)。点数 1+2=3 ≤ 3。",
+  "modules": {"event_driven": true},
+  "params": {
+    "buy_max_ratio": 1.0,
+    "budget_reserve": 300,
+    "sell_markup_pct": 15,
+    "buy_discount_pct": 0,
+    "max_leave_chance": 20,
+    "min_success_chance": 45
+  },
+  "success_metrics": {
+    "primary": "avg_daily_cash_delta",
+    "targets": {
+      "avg_daily_cash_delta": "> conservative_retail",
+      "intel_days": "> 0（至少一天利用了事件情报）",
+      "bargain_leave_rate": "< 25%"
+    }
+  }
+}

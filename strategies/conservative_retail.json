@@ -1,0 +1,23 @@
+{
+  "name": "conservative_retail",
+  "description": "稳健零售：低买高卖但绝不伤声望。markup 只用最低档（10%，声望惩罚 -0.5），高离场风险一律不议价；现金储备优先覆盖房租。",
+  "difficulty": "normal",
+  "traits": ["saving", "diplomatic", "bad_lease"],
+  "traits_rationale": "存款(+150 启动金) + 舌灿莲花(交易声望 +33%，对冲低档议价惩罚) + 高昂房租(负面特质换点数)。点数 1+2-1=2 ≤ 3。",
+  "params": {
+    "buy_max_ratio": 0.85,
+    "budget_reserve": 400,
+    "sell_markup_pct": 10,
+    "buy_discount_pct": 0,
+    "max_leave_chance": 15,
+    "min_success_chance": 55
+  },
+  "success_metrics": {
+    "primary": "avg_daily_cash_delta",
+    "targets": {
+      "avg_daily_cash_delta": "> 0",
+      "bargain_leave_rate": "< 10%",
+      "min_reputation": ">= 0（任何派系不为负）"
+    }
+  }
+}

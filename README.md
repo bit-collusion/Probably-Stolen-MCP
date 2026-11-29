@@ -4,7 +4,7 @@
 
 - 监听地址：`http://127.0.0.1:39777/`（仅本机回环，不对外开放）
 - 所有接口返回 JSON；读取用 GET，动作用 POST `api/action`，body 为 `{"action": "<name>", ...}`
-- MCP 适配器暴露 29 个标准工具；任意语言也可以直接调用 HTTP API
+- MCP 适配器暴露 35 个标准工具；任意语言也可以直接调用 HTTP API
 - 本仓库不包含游戏程序、专有 DLL 或编译后的 Mod；游戏需自行购买
 
 ## 从源码构建与安装
@@ -106,7 +106,7 @@ python agent_loop.py --no-new-game  # 继续当前对局；新开一局不要使
 
 ## MCP 与 Harness 接入（M4，已验收）
 
-`tools/mcp_server.py` 是仅使用 Python 标准库的 stdio MCP 薄封装，把现有 HTTP API 暴露为 29 个标准工具；不修改游戏状态、不引入新逆向，也不要求安装 MCP SDK。客户端配置、工具清单、调用示例和典型玩法 Prompt 见 `HARNESS.md`。其他语言也可跳过 MCP，直接连接语言无关的 HTTP+JSON API。
+`tools/mcp_server.py` 是仅使用 Python 标准库的 stdio MCP 薄封装，把现有 HTTP API 暴露为 35 个标准工具；不修改游戏状态、不引入新逆向，也不要求安装 MCP SDK。客户端配置、工具清单、调用示例和典型玩法 Prompt 见 `HARNESS.md`。其他语言也可跳过 MCP，直接连接语言无关的 HTTP+JSON API。
 
 2026-11-28 使用官方 Python MCP SDK 完成真实验收：协议 `2025-11-25`，通过 stdio 调用适配器，从主菜单开局并经营完整 1 天，买入 5 件、卖出 4 件、执行 2 次加价议价；日结 `salesToday=108`、`stockSpent=95`、现金 `763`，随后睡觉进入下一天。结果保存在 `tools/mcp_regression_last.json`。本轮真实对话选项仍未出现（`choices=0`）。
 
