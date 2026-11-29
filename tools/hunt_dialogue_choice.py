@@ -25,12 +25,11 @@ def handle_dialogue_probe():
     handled = False
     for _ in range(40):
         d = al.get("/api/dialogue")
-        if d.get("isEnd") or (not d.get("active") and not d.get("text")):
-            return handled
-        handled = True
-        if d.get("isChoice"):
+        # choice BEFORE isEnd: pending choices report isEnd=true
+        if d.get("isChoice") and d.get("choices"):
+            handled = True
             choices = d.get("choices") or []
-            if choices and not any(s.get("_answered") for s in CHOICE_SCENES):
+            if not any(s.get("_answered") for s in CHOICE_SCENES):
                 scene = {
                     "title": d.get("title"), "text": d.get("text"),
                     "choices": choices,
@@ -45,14 +44,18 @@ def handle_dialogue_probe():
             else:
                 pick = next((c["index"] for c in choices if c.get("enabled")), 0)
                 al.act("dialogue_choice", index=pick)
-        else:
-            t = d.get("text")
-            if t:
-                key = (d.get("title") or "?")
-                if key not in SEEN_DIALOGUES:
-                    SEEN_DIALOGUES.add(key)
-                    print("DIALOGUE_SEEN %s: %s" % (key, t[:60]), flush=True)
-            al.act("dialogue_advance")
+            al.wait(0.9)
+            continue
+        if d.get("isEnd") or (not d.get("active") and not d.get("text")):
+            return handled
+        handled = True
+        t = d.get("text")
+        if t:
+            key = (d.get("title") or "?")
+            if key not in SEEN_DIALOGUES:
+                SEEN_DIALOGUES.add(key)
+                print("DIALOGUE_SEEN %s: %s" % (key, t[:60]), flush=True)
+        al.act("dialogue_advance")
         al.wait(0.9)
     return handled
 

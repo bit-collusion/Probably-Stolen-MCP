@@ -168,7 +168,24 @@ def ensure_menu():
     return True
 
 
+def latest_slot():
+    """continue_run loads the NEWEST save; restoring over any other slot
+    silently does nothing (found the hard way after a stray new_game)."""
+    best, best_m = None, -1
+    for f in os.listdir(SAVE_DIR):
+        if f.startswith("save_") and f.endswith(".es3") and "_day" not in f:
+            m = os.path.getmtime(os.path.join(SAVE_DIR, f))
+            if m > best_m:
+                best, best_m = f, m
+    if not best:
+        raise RuntimeError("no save slot found")
+    return int(best[5:-4])
+
+
 def restore_and_continue(snapshot, slot):
+    if slot is None:
+        slot = latest_slot()
+    print("restoring %s over slot %d" % (snapshot, slot), flush=True)
     shutil.copyfile(os.path.join(SAVE_DIR, snapshot),
                     os.path.join(SAVE_DIR, "save_%d.es3" % slot))
     r = al.act("continue_run")
@@ -188,7 +205,7 @@ def main():
     ap.add_argument("--profile", required=True)
     ap.add_argument("--days", type=int, default=3)
     ap.add_argument("--snapshot")
-    ap.add_argument("--slot", type=int, default=33)
+    ap.add_argument("--slot", type=int, default=None, help="default: auto-detect newest slot")
     ap.add_argument("--timescale", type=float, default=1.0)
     ap.add_argument("--report", default=None, help="write metrics JSON here")
     args = ap.parse_args()

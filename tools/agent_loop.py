@@ -94,10 +94,10 @@ def handle_dialogue():
     handled = False
     for _ in range(40):
         d = get("/api/dialogue")
-        if d.get("isEnd") or (not d.get("active") and not d.get("text")):
-            return handled
-        handled = True
-        if d.get("isChoice"):
+        # choice BEFORE isEnd: a dialog waiting for a choice reports isEnd=true
+        # (observed at the landlord's rent collection), exiting here would
+        # strand the game on the choice screen.
+        if d.get("isChoice") and d.get("choices"):
             choices = d.get("choices") or []
             for c in choices:
                 log("  对话选项 [%s]%s%s" % (c.get("index"), c.get("text"),
@@ -105,11 +105,16 @@ def handle_dialogue():
             pick = next((c["index"] for c in choices if c.get("enabled")), 0)
             log("  对话选择 -> %s" % pick)
             act("dialogue_choice", index=pick)
-        else:
-            txt = d.get("text")
-            if txt:
-                log("  对话 %s: %s" % (d.get("title") or "?", txt))
-            act("dialogue_advance")
+            wait(0.9)
+            handled = True
+            continue
+        if d.get("isEnd") or (not d.get("active") and not d.get("text")):
+            return handled
+        handled = True
+        txt = d.get("text")
+        if txt:
+            log("  对话 %s: %s" % (d.get("title") or "?", txt))
+        act("dialogue_advance")
         wait(0.9)
     return handled
 

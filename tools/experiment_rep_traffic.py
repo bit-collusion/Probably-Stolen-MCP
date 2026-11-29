@@ -88,6 +88,15 @@ def ensure_menu():
 
 
 def restore_and_continue(snapshot, slot):
+    if slot is None:
+        best, best_m = None, -1
+        for f in os.listdir(SAVE_DIR):
+            if f.startswith("save_") and f.endswith(".es3") and "_day" not in f:
+                m = os.path.getmtime(os.path.join(SAVE_DIR, f))
+                if m > best_m:
+                    best, best_m = f, m
+        slot = int(best[5:-4])
+        print("auto slot = %d" % slot, flush=True)
     dst = os.path.join(SAVE_DIR, "save_%d.es3" % slot)
     src = os.path.join(SAVE_DIR, snapshot)
     shutil.copyfile(src, dst)
@@ -142,7 +151,7 @@ def run_group(name, cfg_over, days):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--snapshot", default="snap_abtest.es3")
-    ap.add_argument("--slot", type=int, default=33)
+    ap.add_argument("--slot", type=int, default=None)
     ap.add_argument("--days", type=int, default=3)
     ap.add_argument("--timescale", type=float, default=1.0)
     args = ap.parse_args()

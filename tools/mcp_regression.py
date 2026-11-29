@@ -51,10 +51,9 @@ async def handle_dialogue(session):
     handled = False
     for _ in range(40):
         dialogue = await call(session, "get_dialogue")
-        if dialogue.get("isEnd") or (not dialogue.get("active") and not dialogue.get("text")):
-            return handled
-        handled = True
-        if dialogue.get("isChoice"):
+        # choice BEFORE isEnd: a dialog waiting for a choice reports isEnd=true
+        if dialogue.get("isChoice") and dialogue.get("choices"):
+            handled = True
             choices = dialogue.get("choices") or []
             for choice in choices:
                 log("  对话选项 [%s]%s%s" % (choice.get("index"), choice.get("text"),
@@ -63,10 +62,14 @@ async def handle_dialogue(session):
             result = await call(session, "choose_dialogue", {"index": selected}, soft=True)
             if not result.get("error"):
                 COUNTERS["choices"] += 1
-        else:
-            if dialogue.get("text"):
-                log("  对话 %s: %s" % (dialogue.get("title") or "?", dialogue["text"]))
-            await call(session, "advance_dialogue")
+            await asyncio.sleep(0.8)
+            continue
+        if dialogue.get("isEnd") or (not dialogue.get("active") and not dialogue.get("text")):
+            return handled
+        handled = True
+        if dialogue.get("text"):
+            log("  对话 %s: %s" % (dialogue.get("title") or "?", dialogue["text"]))
+        await call(session, "advance_dialogue")
         await asyncio.sleep(0.8)
     raise RuntimeError("dialogue did not finish within 40 steps")
 

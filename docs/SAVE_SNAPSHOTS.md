@@ -72,3 +72,8 @@ Mod 的 `continue_run` 动作复刻该路径：`OnContinueClick()` 后检查
    对拍时请用现金、日期、库存数，不要用 runNumber。
 4. **to_menu 不保存**：回主菜单前若想保留进度，先 `end_day` + `sleep` +
    `sleep_confirm`。
+5. **continue_run 加载的是"最新"槽位**：快照必须覆盖到当前最新槽位
+   （mtime 最新的 `save_N.es3`），否则静默加载别的档。
+   `strategy_runner.py` / `experiment_rep_traffic.py` 的 `--slot` 缺省即自动探测。
+   插曲：一次 stray `new_game` 新建了槽位，导致后续"恢复快照"实际玩的是新档——
+   实验前务必确认槽位。

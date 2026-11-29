@@ -193,7 +193,9 @@ namespace AIBridge
             o["dialogueActive"] = Safe(() =>
             {
                 var dm = DialogUIManager.Instance;
-                return (object)(dm != null && dm.currentDialog != null && !dm.IsCurrentDialogEnd());
+                // a pending choice reports IsCurrentDialogEnd()==true
+                return (object)(dm != null && dm.currentDialog != null
+                                && (!dm.IsCurrentDialogEnd() || dm.IsChoice()));
             });
 
             try
@@ -322,13 +324,18 @@ namespace AIBridge
                 // isConversationActiveFlag proved unreliable (stays 0 during
                 // real conversations); a dialog with text that hasn't ended
                 // is the practical definition of "active".
+                // NB: a dialog WAITING FOR A CHOICE reports IsCurrentDialogEnd
+                // == true (observed at the landlord's rent collection), so a
+                // pending choice still counts as active.
                 bool end = false;
+                bool isChoice = false;
                 try { end = dm.IsCurrentDialogEnd(); } catch { }
-                o["active"] = dm.currentDialog != null && !end;
+                try { isChoice = dm.IsChoice(); } catch { }
+                o["active"] = dm.currentDialog != null && (!end || isChoice);
                 o["waitingAdvance"] = dm.isWaitingForManualAdvance;
                 o["skipping"] = dm.isSkipCurrentDialog;
                 o["isEnd"] = Safe(() => (object)dm.IsCurrentDialogEnd());
-                o["isChoice"] = Safe(() => (object)dm.IsChoice());
+                o["isChoice"] = isChoice;
                 var dlg = dm.currentDialog;
                 if (dlg != null)
                 {
@@ -961,9 +968,12 @@ namespace AIBridge
                 case "dialogue_advance": {
                     // Same as pressing SPACE in a conversation.
                     var dm = DialogUIManager.Instance;
-                    if (dm == null || dm.currentDialog == null || dm.IsCurrentDialogEnd())
+                    if (dm == null || dm.currentDialog == null)
                         return (409, Err("no active dialogue"));
+                    // A pending choice reports IsCurrentDialogEnd()==true;
+                    // check choice BEFORE the end flag.
                     if (dm.IsChoice()) return (409, Err("dialogue requires a choice"));
+                    if (dm.IsCurrentDialogEnd()) return (409, Err("no active dialogue"));
                     dm.OnAdvancePressed();
                     result = "dialogue advanced";
                     break;
@@ -975,8 +985,10 @@ namespace AIBridge
                         return (400, Err("dialogue_choice requires a non-negative index"));
                     int idx = idxValue.Value;
                     var dm = DialogUIManager.Instance;
-                    if (dm == null || dm.currentDialog == null || dm.IsCurrentDialogEnd())
+                    if (dm == null || dm.currentDialog == null)
                         return (409, Err("no active dialogue"));
+                    // NB: choice dialogs report IsCurrentDialogEnd()==true while
+                    // waiting (landlord rent etc.) — do NOT gate on isEnd here.
                     if (!dm.IsChoice()) return (409, Err("current dialogue has no choice"));
                     var choices = dm.currentDialog.choices as System.Collections.ICollection;
                     if (choices != null && idx >= choices.Count)
