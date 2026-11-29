@@ -17,6 +17,14 @@ dotnet build -c Release -p:ManagedDir="<游戏目录>/Probably Stolen_Data/Manag
 
 也可以设置环境变量 `PROBABLY_STOLEN_MANAGED_DIR`，然后直接运行 `dotnet build -c Release`。
 
+Windows 上推荐使用仓库根的 `build.ps1`（自动解析 dotnet 与 ManagedDir，默认 Release）：
+
+```powershell
+.\build.ps1 -ManagedDir "E:\SteamLibrary\steamapps\common\Probably Stolen\Probably Stolen_Data\Managed"
+```
+
+> 注意：在 Git Bash / MSYS 环境里启动子进程时，名字带括号的 `ProgramFiles(x86)` 环境变量会被丢弃，导致 NuGet 还原报 `Value cannot be null. (Parameter 'path1')`。`build.ps1` 已在进程内自动补回该变量；若坚持在 Git Bash 里直接调 `dotnet build`，需先执行 `export "ProgramFiles(x86)=C:\Program Files (x86)"` 一类的前置设置。
+
 1. 使用游戏自带的 Mod 支持，找到 `<游戏目录>/Mods/`。
 2. 新建 `Mods/AIBridge/`，复制 `manifest.xml` 和 `bin/Release/netstandard2.1/AIBridge.dll`。
 3. 启动游戏并启用 Mod；在主菜单或局内访问 `http://127.0.0.1:39777/api/ping`，返回 `{"ok":true}` 即就绪。
