@@ -17,6 +17,7 @@ import agent_loop as al
 from experiment_rep_traffic import ensure_menu, restore_and_continue
 
 CHOICE_SCENES = []
+SEEN_DIALOGUES = set()
 
 
 def handle_dialogue_probe():
@@ -45,6 +46,12 @@ def handle_dialogue_probe():
                 pick = next((c["index"] for c in choices if c.get("enabled")), 0)
                 al.act("dialogue_choice", index=pick)
         else:
+            t = d.get("text")
+            if t:
+                key = (d.get("title") or "?")
+                if key not in SEEN_DIALOGUES:
+                    SEEN_DIALOGUES.add(key)
+                    print("DIALOGUE_SEEN %s: %s" % (key, t[:60]), flush=True)
             al.act("dialogue_advance")
         al.wait(0.9)
     return handled

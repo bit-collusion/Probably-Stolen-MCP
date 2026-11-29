@@ -240,11 +240,10 @@ def main():
     out = {"profile": profile.get("name"), "days": days_out,
            "successMetrics": profile.get("success_metrics")}
     path = args.report or ("strategy_%s_last.json" % (profile.get("name") or "run"))
-    with open(out if os.path.isabs(out) else os.path.join(os.path.dirname(os.path.abspath(__file__)), out),
-              "w", encoding="utf-8") as f:
-        json.dump(out and {"profile": profile.get("name"), "days": days_out,
-                           "successMetrics": profile.get("success_metrics")}, f,
-                  ensure_ascii=False, indent=1)
+    if not os.path.isabs(path):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), path)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=1)
     print("STRATEGY_RUN_DONE " + json.dumps({"profile": profile.get("name"), "days": len(days_out)}, ensure_ascii=False), flush=True)
 
 

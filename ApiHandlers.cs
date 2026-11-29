@@ -202,6 +202,10 @@ namespace AIBridge
                 o["date"] = $"{date.year}-{date.month:D2}-{date.day:D2}";
             }
             catch { /* date system not up yet */ }
+            // StoreDate.today is often null mid-run; days completed is a
+            // reliable proxy for "which day is it" (one entry per sleep).
+            o["daysElapsed"] = Safe(() => ps.runStats != null && ps.runStats.netWorthByDay != null
+                ? ps.runStats.netWorthByDay.Count : 0);
 
             var reps = new JObject();
             try
