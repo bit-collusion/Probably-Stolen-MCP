@@ -80,17 +80,51 @@ namespace AIBridge
         /// All items the player owns, from the ItemTracker registry
         /// (inventories are plain C# objects with no scene presence, so we
         /// track GameItem.Create instead).
+        /// The registry survives scene loads, so after every save load the
+        /// same logical item (stable uniqueID) appears once per session load.
+        /// Dedupe by uid, preferring an instance still reachable from the
+        /// current inventory graphs / counter zones.
         /// </summary>
         private static IEnumerable<GameItem> GetAllPlayerItems(PlayerStore ps)
         {
+            var reachable = new HashSet<GameItem>();
+            foreach (var grid in GetPlayerGrids(ps))
+                foreach (var it in EnumerateItemsRecursive(grid, 0))
+                    if (it != null) reachable.Add(it);
+            try
+            {
+                var emp = EmporiumEntry.Instance;
+                if (emp != null)
+                    foreach (var zone in new GameInventory[] {
+                        emp.frontInvinvElement, emp.backInvinvElement,
+                        emp.backInvinvElementCounter, emp.invElement,
+                        emp.showcaseElement, emp.responseInventory })
+                    {
+                        if (zone == null) continue;
+                        List<GameItem> zl = null;
+                        try { zl = zone.childItems; } catch { }
+                        if (zl != null)
+                            foreach (var it in zl)
+                                if (it != null) reachable.Add(it);
+                    }
+            }
+            catch { }
+
+            var byUid = new Dictionary<int, GameItem>();
             foreach (var item in ItemTracker.All())
             {
                 if (item == null) continue;
                 bool owned;
                 try { owned = ps.IsPlayerOwnThisItem(item.identifier); }
                 catch { continue; }
-                if (owned) yield return item;
+                if (!owned) continue;
+                int uid;
+                try { uid = item.GetUniqueID(); } catch { continue; }
+                GameItem cur;
+                if (!byUid.TryGetValue(uid, out cur)) byUid[uid] = item;
+                else if (!reachable.Contains(cur) && reachable.Contains(item)) byUid[uid] = item;
             }
+            return byUid.Values;
         }
 
         public static (int, string) Dispatch(BridgeRequest req)
@@ -127,9 +161,16 @@ namespace AIBridge
         private static JObject BuildState()
         {
             var o = new JObject();
-            bool hasRun = PlayerStore.IsInstanceExist();
+            // The main-menu scene contains a DUMMY PlayerStore (cash 0,
+            // runNumber 0), so IsInstanceExist alone cannot tell "in a run".
+            // The scene name can: the menu scene hosts MainMenuUIController.
+            string scene = null;
+            try { scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name; } catch { }
+            o["scene"] = scene;
+            bool inMenu = MainMenuUIController.Instance != null;
+            bool hasRun = PlayerStore.IsInstanceExist() && !inMenu;
             o["hasRun"] = hasRun;
-            if (!hasRun) { o["scene"] = "no_store"; return o; }
+            if (!hasRun) return o;
 
             var ps = PlayerStore.Instance;
             o["storeName"] = ps.storeName;
@@ -673,12 +714,18 @@ namespace AIBridge
             catch { return (400, Err("invalid json body")); }
 
             string action = cmd.Value<string>("action") ?? "";
-            // new_game is the one action that must work WITHOUT a run (main menu)
-            if (!PlayerStore.IsInstanceExist() && action != "new_game")
+            // The menu scene owns a dummy PlayerStore (attractiveness 250,
+            // cash 0): a REAL run exists only when PlayerStore exists AND the
+            // main menu controller is gone.
+            bool hasRealRun = PlayerStore.IsInstanceExist()
+                              && MainMenuUIController.Instance == null;
+            // new_game/continue_run are the actions that must work WITHOUT a
+            // run (main menu)
+            if (!hasRealRun && action != "new_game" && action != "continue_run")
                 return (409, Err("no run loaded"));
             // NB: PlayerStore.Instance lazily CREATES a store (and NREs in the
-            // main menu) -- never touch it for new_game.
-            var ps = action == "new_game" ? null : PlayerStore.Instance;
+            // main menu) -- never touch it for the menu actions.
+            var ps = (action == "new_game" || action == "continue_run") ? null : PlayerStore.Instance;
 
             string result;
             switch (action)
@@ -688,7 +735,7 @@ namespace AIBridge
                     // skips the perks/difficulty windows entirely:
                     //   NewGameData.HardReset -> set fields -> CloseNewGameMenu
                     //   + StartNewGameClick (blackscreen -> LoadScene).
-                    if (PlayerStore.IsInstanceExist())
+                    if (hasRealRun)
                         return (409, Err("already in a run; return to main menu first"));
                     var menu = MainMenuUIController.Instance;
                     if (menu == null) return (409, Err("main menu not available"));
@@ -1027,6 +1074,39 @@ namespace AIBridge
                     if (item == null) return (404, Err("item not found"));
                     ps.PlacedItemForBuying(item);
                     result = "item placed for buying";
+                    break;
+                }
+
+                case "to_menu": {
+                    // Quit current run back to the main menu (same path as the
+                    // escape menu button). Does NOT save; sleep first if the
+                    // current day should be kept.
+                    var sui = StoreUIManager.Instance;
+                    if (sui == null || sui.escapeUIManager == null)
+                        return (409, Err("store UI not available"));
+                    sui.escapeUIManager.OnMainMenu();
+                    result = "leaving to main menu";
+                    break;
+                }
+                case "continue_run": {
+                    // From the main menu: continue the latest save (same as the
+                    // menu's Continue button).
+                    if (hasRealRun)
+                        return (409, Err("already in a run; use to_menu first"));
+                    var mm = MainMenuUIController.Instance;
+                    if (mm == null) return (409, Err("main menu not available"));
+                    // No pre-check for an existing save: SaveManager.HasSave
+                    // only reflects the item-graph saveJson cache, not the
+                    // slot files. Real menu flow is OnContinueClick -> perks
+                    // screen -> OnPerkFinishedClick -> StartNewGameClick.
+                    // If the ES3 check inside OnContinueClick fails it shows
+                    // a confirm panel instead of the perk screen; do NOT force
+                    // through that (it would start a fresh game).
+                    mm.OnContinueClick();
+                    if (!NewGamePerksUI.IsOpen)
+                        return (409, Err("continue blocked by confirm panel (no resumable save?)"));
+                    mm.OnPerkFinishedClick();
+                    result = "continuing latest save";
                     break;
                 }
 
