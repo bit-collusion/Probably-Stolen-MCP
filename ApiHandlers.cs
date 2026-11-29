@@ -105,6 +105,10 @@ namespace AIBridge
                 case "api/dialogue": return Ok(BuildDialogue());
                 case "api/newgame": return Ok(BuildNewGame());
                 case "api/day_summary": return Ok(BuildDaySummary());
+                case "api/events": return Ok(BuildEvents());
+                case "api/calendar": return Ok(BuildCalendar());
+                case "api/wanted": return Ok(BuildWanted());
+                case "api/commissions": return Ok(BuildCommissions());
                 // Same in-game implementation as the "mod-scan ai_bridge" console command.
                 case "api/modscan": return Ok(new JObject { ["mod"] = "ai_bridge", ["report"] = ModSecurityDebug.Scan("ai_bridge") });
                 case "api/debug/inventory": return Ok(BuildDebugInventory());
@@ -1028,6 +1032,42 @@ namespace AIBridge
 
                 default:
                     return (400, Err("unknown action: " + action));
+
+                // Dev-only actions (experiment infrastructure; exclude from
+                // Workshop release builds or document as debug-only).
+                case "dev_close_ui": {
+                    // Close open UI windows/panels that gate game flow (story
+                    // visits blocked on tablet windows, hand notes, modals).
+                    var closed = new List<string>();
+                    try
+                    {
+                        var cui = CustomUIManager.Instance;
+                        if (cui != null) { cui.CloseAllWindows(); closed.Add("custom_windows"); }
+                    }
+                    catch { }
+                    try
+                    {
+                        var wui = WildUIManager.Instance;
+                        if (wui != null) { wui.CloseUI(); closed.Add("wild_ui"); }
+                    }
+                    catch { }
+                    try
+                    {
+                        var hui = HandnoteUIManager.Instance;
+                        if (hui != null) { hui.ClosePanel(); closed.Add("handnote"); }
+                    }
+                    catch { }
+                    result = "closed: " + string.Join(",", closed);
+                    break;
+                }
+                case "dev_timescale": {
+                    float scale = cmd.Value<float?>("scale") ?? 1f;
+                    if (scale < 0.1f || scale > 10f)
+                        return (400, Err("scale out of range [0.1, 10]"));
+                    UnityEngine.Time.timeScale = scale;
+                    result = "timeScale=" + UnityEngine.Time.timeScale;
+                    break;
+                }
             }
 
             var response = new JObject
@@ -1111,6 +1151,169 @@ namespace AIBridge
                 ["owned"] = ownedCount,
                 ["sample"] = arr
             };
+        }
+
+        // ---------- intel: market events / calendar / wanted / commissions ----------
+
+        private static JObject EventToJson(StoreEvent ev, int? startsInDays)
+        {
+            var o = new JObject
+            {
+                ["id"] = ev.identifier,
+                ["name"] = Safe(() => ev.GetDisplayName()),
+                ["newsName"] = ev.newsName,
+                ["newsDescription"] = ev.newsDescription,
+                ["startDay"] = ev.startDay,
+                ["duration"] = ev.duration,
+                ["currentDay"] = ev.currentDay,
+                ["daysLeft"] = ev.duration - ev.currentDay,
+                ["isFactionOperation"] = ev.isFactionOperation,
+                ["sourceFaction"] = ev.sourceFaction,
+                ["isKnown"] = ev.IsKnown,
+                ["isShortage"] = Safe(() => ev.IsShortage()),
+                ["isSurplus"] = Safe(() => ev.IsSurplus()),
+                ["priceEffect"] = Safe(() => ev.GetEventPriceEffect())
+            };
+            if (startsInDays.HasValue) o["startsInDays"] = startsInDays.Value;
+            var effects = new JArray();
+            try
+            {
+                if (ev.negociationDatas != null)
+                    foreach (var nd in ev.negociationDatas)
+                    {
+                        if (nd == null) continue;
+                        effects.Add(new JObject
+                        {
+                            ["itemType"] = nd.itemType,
+                            ["value"] = nd.value,
+                            ["display"] = nd.publicDisplay,
+                            ["reason"] = nd.reason
+                        });
+                    }
+            }
+            catch { }
+            o["priceEffects"] = effects;
+            return o;
+        }
+
+        private static StoreEventManager GetEventManager()
+        {
+            try { return StoreStation.Instance?.storeEventManager; }
+            catch { return null; }
+        }
+
+        private static JObject BuildEvents()
+        {
+            var o = new JObject();
+            if (!PlayerStore.IsInstanceExist()) { o["inRun"] = false; return o; }
+            o["inRun"] = true;
+            o["newspaperUnlocked"] = Safe(() => PlayerStore.Instance.isNewspaperUnlocked);
+            var active = new JArray();
+            try
+            {
+                var mgr = GetEventManager();
+                if (mgr != null)
+                    foreach (var ev in mgr.GetActiveEvents())
+                        if (ev != null) active.Add(EventToJson(ev, null));
+            }
+            catch (Exception e) { o["eventsError"] = e.Message; }
+            o["active"] = active;
+            o["count"] = active.Count;
+            return o;
+        }
+
+        private static JObject BuildCalendar()
+        {
+            var o = new JObject();
+            if (!PlayerStore.IsInstanceExist()) { o["inRun"] = false; return o; }
+            o["inRun"] = true;
+            var ps = PlayerStore.Instance;
+            o["dayUntilRent"] = ps.dayUntilRent;
+            o["rentValue"] = ps.rentValue;
+            o["dayUntilLoan"] = ps.dayUntilLoan;
+            o["loanValue"] = ps.loanValue;
+            var forecast = new JArray();
+            try
+            {
+                var mgr = GetEventManager();
+                if (mgr != null && mgr.futurEvents != null)
+                    for (int i = 0; i < mgr.futurEvents.Count; i++)
+                    {
+                        var ev = mgr.futurEvents[i];
+                        if (ev == null) continue;
+                        int dayOff = (mgr.futurEventsDay != null && i < mgr.futurEventsDay.Count)
+                            ? mgr.futurEventsDay[i] : 0;
+                        forecast.Add(EventToJson(ev, dayOff));
+                    }
+            }
+            catch (Exception e) { o["forecastError"] = e.Message; }
+            o["forecast"] = forecast;
+            return o;
+        }
+
+        private static JObject BuildWanted()
+        {
+            var o = new JObject();
+            if (!PlayerStore.IsInstanceExist()) { o["inRun"] = false; return o; }
+            o["inRun"] = true;
+            var ps = PlayerStore.Instance;
+            var posters = new JArray();
+            try
+            {
+                var status = ps.wantedStatus; // Dictionary<string,int>
+                foreach (var id in StoreClientListWanted.POSTER_IDS)
+                {
+                    int st;
+                    posters.Add(new JObject
+                    {
+                        ["id"] = id,
+                        ["status"] = (status != null && status.TryGetValue(id, out st)) ? st : 0
+                    });
+                }
+                o["visitedToday"] = Safe(() => ps.wantedPersonVisitedToday);
+                o["lastVisitor"] = ps.wantedPersonVisitedName;
+            }
+            catch (Exception e) { o["wantedError"] = e.Message; }
+            o["posters"] = posters;
+            return o;
+        }
+
+        private static JObject BuildCommissions()
+        {
+            var o = new JObject();
+            if (!PlayerStore.IsInstanceExist()) { o["inRun"] = false; return o; }
+            o["inRun"] = true;
+            var arr = new JArray();
+            try
+            {
+                var ps = PlayerStore.Instance;
+                if (ps.storeRequests != null)
+                    foreach (var r in ps.storeRequests)
+                    {
+                        if (r == null) continue;
+                        arr.Add(new JObject
+                        {
+                            ["id"] = r.id,
+                            ["title"] = r.title,
+                            ["description"] = r.description,
+                            ["factionId"] = r.factionId,
+                            ["faction"] = Safe(() => r.GetFactionDisplayName()),
+                            ["requester"] = r.requesterName,
+                            ["daysLeft"] = r.duration,
+                            ["requestedItem"] = r.requestedItem,
+                            ["requiredItem"] = r.requiredItem,
+                            ["requiredItemCount"] = r.requiredItemCount,
+                            ["creditReward"] = r.creditReward,
+                            ["reputationReward"] = r.reputationReward,
+                            ["sourceEventId"] = r.sourceEventId,
+                            ["canFill"] = Safe(() => r.CanFillRequest())
+                        });
+                    }
+            }
+            catch (Exception e) { o["commissionsError"] = e.Message; }
+            o["commissions"] = arr;
+            o["count"] = arr.Count;
+            return o;
         }
 
         // ---------- helpers ----------
