@@ -12,14 +12,15 @@ SERVER_VERSION = "1.0.0"
 PROTOCOL_VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"}
 
 QUERIES = {
-    "get_game_state": ("/api/state", "Read day, store phase, cash, rent, queue and available day-loop actions."),
+    "get_game_state": ("/api/state", "Read day, store phase, cash, rent, queue, day-loop actions and the active native ending."),
     "get_inventory": ("/api/inventory", "Read owned items with ids, values and demand tags."),
     "get_current_client": ("/api/client", "Read the current customer, intent, demand lists, budget and counter items."),
     "get_customer_queue": ("/api/queue", "Read waiting customers."),
     "get_bargain_options": ("/api/bargain", "Read availability, success chance and customer-leave chance for all bargain types."),
     "get_dialogue": ("/api/dialogue", "Read the current dialogue and any choices; rich-text tags are stripped."),
-    "get_new_game_options": ("/api/newgame", "Read available difficulties, starting perks and current new-game selections."),
+    "get_new_game_options": ("/api/newgame", "Read starting scenarios, difficulties, perks and current new-game selections."),
     "get_day_summary": ("/api/day_summary", "Read end-of-day sales, stock spending, services, rent and loan data."),
+    "get_save_status": ("/api/save_status", "Read the current slot's disk integrity checks and last saved day."),
     "get_market_events": ("/api/events", "Read active market events: shortages, surpluses, faction operations and their price effects."),
     "get_event_calendar": ("/api/calendar", "Read forecast of upcoming store events plus rent/loan due dates."),
     "get_wanted_list": ("/api/wanted", "Read wanted-customer posters, capture status and today's wanted visitor."),
@@ -28,6 +29,7 @@ QUERIES = {
 
 ACTIONS = {
     "new_game": ("new_game", "Start a new run from the main menu.", {
+        "scenarioId": {"type": "string", "description": "Scenario id from get_new_game_options. Defaults to apprentice."},
         "difficulty": {"type": "string", "description": "Difficulty id from get_new_game_options."},
         "traits": {"type": "array", "items": {"type": "string"}, "description": "Starting perk ids."},
         "storeName": {"type": "string"}, "playerName": {"type": "string"},
@@ -39,13 +41,17 @@ ACTIONS = {
     "dismiss_customer": ("dismiss_client", "Dismiss the current customer when the game allows it.", {}, []),
     "clear_counter": ("clear_counter", "Return the player's counter items to inventory so customers can place goods.", {}, []),
     "select_item": ("select_item", "Move an item into the negotiation zone.", {
-        "id": {"type": "integer", "description": "Item id from inventory or current customer."},
-    }, ["id"]),
+        "id": {"type": ["string", "integer"], "description": "Item identifier from inventory or current customer."},
+        "uid": {"type": "integer", "minimum": 0, "description": "Exact stack UID from inventory or current customer. Takes precedence over id."},
+    }, []),
     "unselect_item": ("unselect_item", "Return the negotiated item from the negotiation zone.", {}, []),
+    "display_item": ("display_item", "Put an owned inventory stack in the showcase before opening.", {
+        "uid": {"type": "integer", "minimum": 0},
+    }, ["uid"]),
     "buy_from_table": ("buy_from_table", "Buy the currently negotiated customer item.", {}, []),
     "buy_all_from_table": ("buy_all_from_table", "Buy all currently offered customer items.", {}, []),
     "sell_from_table": ("sell_from_table", "Sell the currently negotiated player item; optionally specify its id.", {
-        "id": {"type": "integer"},
+        "id": {"type": ["string", "integer"]},
     }, []),
     "sell_all_from_table": ("sell_all_from_table", "Sell all currently offered player items.", {}, []),
     "accept_barter": ("accept_barter", "Accept the current barter offer.", {}, []),
@@ -61,8 +67,14 @@ ACTIONS = {
     }, ["index"]),
     "end_day": ("end_day", "Open the end-of-day summary after the queue is empty.", {}, []),
     "sleep": ("sleep", "Open sleep confirmation after reading the day summary.", {}, []),
+    "set_nightly_service": ("set_nightly_service", "Toggle an available service while the sleep panel is open.", {
+        "id": {"type": "string", "description": "Service id from get_day_summary."},
+        "enabled": {"type": "boolean"},
+    }, ["id", "enabled"]),
     "sleep_confirm": ("sleep_confirm", "Confirm sleep and advance to the next morning.", {}, []),
-    "continue_run": ("continue_run", "From the main menu: continue the latest save.", {}, []),
+    "continue_run": ("continue_run", "From the main menu, load a save slot. Defaults to the most recent slot.", {
+        "slot": {"type": "integer", "minimum": 0},
+    }, []),
     "quit_to_menu": ("to_menu", "Quit the current run back to the main menu WITHOUT saving; sleep first to keep the day.", {}, []),
 }
 

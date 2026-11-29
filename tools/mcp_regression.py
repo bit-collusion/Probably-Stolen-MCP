@@ -186,7 +186,8 @@ async def serve_client(session):
 async def regression(session):
     tools = await session.list_tools()
     log("官方 MCP SDK 已连接，工具数=%d" % len(tools.tools))
-    required = {"new_game", "open_shop", "buy_from_table", "sell_from_table", "bargain", "end_day", "sleep_confirm"}
+    required = {"new_game", "open_shop", "buy_from_table", "sell_from_table", "bargain", "end_day",
+                "sleep_confirm", "get_save_status", "quit_to_menu", "continue_run"}
     missing = required - {tool.name for tool in tools.tools}
     if missing:
         raise RuntimeError("missing MCP tools: " + str(sorted(missing)))
@@ -249,16 +250,45 @@ async def regression(session):
     else:
         raise RuntimeError("sleep did not reach next morning")
 
+    saved = await call(session, "get_save_status")
+    if (saved.get("runNumber") != state.get("runNumber")
+            or saved.get("intact") is not True or saved.get("hasSaveKeys") is not True
+            or saved.get("savedDay") != 2 or saved.get("savedCash") != state.get("cash")):
+        raise RuntimeError("first night did not produce the expected save: " + repr(saved))
+
     stats = summary.get("stats") or {}
     if COUNTERS["bought"] < 1 or COUNTERS["sold"] < 1 or COUNTERS["bargains"] < 1:
         raise RuntimeError("day completed but trade/bargain coverage was insufficient: " + str(COUNTERS))
     if (stats.get("customersServed") or 0) < 1:
         raise RuntimeError("day summary reports no customers")
+
+    await call(session, "quit_to_menu")
+    for _ in range(30):
+        state = await call(session, "get_game_state")
+        if state.get("scene") == "EmporiumMenu" and not state.get("hasRun"):
+            break
+        await asyncio.sleep(1)
+    else:
+        raise RuntimeError("could not return to the main menu to reload the test save")
+    await call(session, "continue_run", {"slot": saved["slot"]})
+    for _ in range(40):
+        state = await call(session, "get_game_state")
+        if state.get("hasRun") and state.get("storeState") == "MORNING":
+            break
+        await asyncio.sleep(1)
+    else:
+        raise RuntimeError("the saved run could not be reloaded")
+    loaded = await call(session, "get_save_status")
+    if (loaded.get("slot") != saved["slot"] or loaded.get("savedDay") != saved["savedDay"]
+            or loaded.get("intact") is not True or loaded.get("hasSaveKeys") is not True
+            or state.get("cash") != saved["savedCash"]):
+        raise RuntimeError("reloaded state does not match the test save: " + repr(loaded))
     return {
         "ok": True,
         "sdk": "official Python MCP SDK",
         "protocolVersion": "2026-07-28",
         "toolCount": len(tools.tools),
+        "saveReloaded": loaded,
         "counters": COUNTERS,
         "daySummary": summary,
         "nextState": state,

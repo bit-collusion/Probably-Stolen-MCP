@@ -30,6 +30,8 @@ POST /api/action {"action":"dev_timescale","scale":4}
 
 ## 经营回归
 
+在同级 `Probably-Stolen-Strategies/legacy` 中运行历史经营回归。
+
 ```bash
 python tools/agent_loop.py --days 2 --no-new-game
 ```

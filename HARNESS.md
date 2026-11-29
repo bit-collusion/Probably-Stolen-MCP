@@ -33,14 +33,15 @@ HTTP 服务仅监听本机回环地址，不开放局域网或公网。
 
 | MCP tool | 用途 |
 |---|---|
-| `get_game_state` | 天数、营业阶段、现金、队列及当前允许的操作 |
-| `get_inventory` | 背包物品、估值与标签 |
+| `get_game_state` | 天数、营业阶段、现金、队列、开局与难度、租赁与产权状态，以及游戏原生结局面板显示时的 `ending` |
+| `get_inventory` | 物品、估值、标签及其背包、陈列和谈判台选择状态 |
 | `get_current_client` | 当前顾客意图、需求、预算和柜台物品 |
-| `get_customer_queue` | 排队顾客 |
+| `get_customer_queue` | 排队顾客及买家的需求和预算 |
 | `get_bargain_options` | 六类议价的可用性、成功率与离场率 |
 | `get_dialogue` | 对话全文和选项 |
-| `get_new_game_options` | 难度、特质目录和当前开局选择 |
+| `get_new_game_options` | 原生开局、难度、特质目录及当前选择 |
 | `get_day_summary` | 日结收支、服务费用、租金与贷款 |
+| `get_save_status` | 当前槽位、游戏原生文件完整性、必要存档键、已保存日期与现金 |
 | `get_market_events` | 进行中的市场事件：短缺/滞销/派系行动及价格影响 |
 | `get_event_calendar` | 事件预报队列与租金/贷款到期日 |
 | `get_wanted_list` | 通缉海报、抓捕状态与当日通缉访客 |
@@ -48,11 +49,15 @@ HTTP 服务仅监听本机回环地址，不开放局域网或公网。
 
 ### 开局与日循环
 
-`new_game`、`open_shop`、`close_shop`、`call_next_customer`、`dismiss_customer`、`clear_counter`、`end_day`、`sleep`、`sleep_confirm`、`continue_run`（主菜单继续最近存档）、`quit_to_menu`（不保存退回主菜单）。
+`new_game`、`open_shop`、`close_shop`、`call_next_customer`、`dismiss_customer`、`clear_counter`、`end_day`、`sleep`、`set_nightly_service`、`sleep_confirm`、`continue_run`（主菜单继续最近存档）、`quit_to_menu`（不保存退回主菜单）。
+
+用 `new_game` 的 `scenarioId` 选择目录中允许开局的原生职业。默认值为 `apprentice`。夜间服务在 `sleep` 打开面板后切换。确认睡眠后等到次日早晨，再调用 `get_save_status` 核对已落盘的日期、现金和开局预览。
+
+同级的 `Probably-Stolen-Strategies` 提供经营策略、配对实验和连续租期验收。策略通过公开游戏接口读取状态和执行动作。
 
 ### 交易与议价
 
-`select_item`、`unselect_item`、`buy_from_table`、`buy_all_from_table`、`sell_from_table`、`sell_all_from_table`、`accept_barter`、`place_sell`、`place_buy`、`bargain`。
+`select_item`、`unselect_item`、`display_item`、`buy_from_table`、`buy_all_from_table`、`sell_from_table`、`sell_all_from_table`、`accept_barter`、`place_sell`、`place_buy`、`bargain`。
 
 ### 对话
 

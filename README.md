@@ -4,7 +4,7 @@
 
 - 监听地址：`http://127.0.0.1:39777/`（仅本机回环，不对外开放）
 - 所有接口返回 JSON；读取用 GET，动作用 POST `api/action`，body 为 `{"action": "<name>", ...}`
-- MCP 适配器暴露 35 个标准工具；任意语言也可以直接调用 HTTP API
+- MCP 适配器暴露 38 个标准工具；任意语言也可以直接调用 HTTP API
 - 本仓库不包含游戏程序、专有 DLL 或编译后的 Mod；游戏需自行购买
 
 > **AI 协作者注意**：接手本项目前请先读 [`HANDOFF.md`](HANDOFF.md)（冷启动交接报告：环境路径、常用命令、已修复的坑、机制结论与下一步方向），再读 `docs/KNOWLEDGE.md`（游戏机制知识库）。
@@ -39,14 +39,15 @@ Windows 上推荐使用仓库根的 `build.ps1`（自动解析 dotnet 与 Manage
 | 路径 | 内容 |
 |---|---|
 | `api/ping` | 存活检查 |
-| `api/state` | 天数、时段(MORNING/OPEN/CLOSED)、现金、租金倒计时、店铺状态 |
-| `api/inventory` | 玩家背包物品列表（id、名称、数量、估价、标签） |
+| `api/state` | 天数、时段、现金、租金倒计时、店铺状态，以及游戏原生结局面板显示时的 `ending` |
+| `api/inventory` | 物品记录、估值和标签。`inPlayerInventory` 标记实际背包，`displayed` 标记陈列，`selectableByUid` 标记当前可按 UID 放上谈判台的物品 |
 | `api/client` | 当前顾客：需求(买入/卖出)、buyingIdList/buyingTagList、谈判中物品、玩家出价物品、心理状态 |
-| `api/queue` | 排队顾客列表 |
+| `api/queue` | 排队顾客及买家的需求和预算 |
 | `api/bargain` | 6 种议价方式各自的可用性、每档成功率与顾客离场概率 |
 | `api/dialogue` | 当前对话：标题、文本、是否选项、选项列表(文本+是否可用)、是否等待手动推进、是否结束 |
-| `api/newgame` | 主菜单开局目录：难度列表(id/标题/是否hard)、48 个特质(id/点数/正负/互斥/名称/描述)、当前选择 |
+| `api/newgame` | 原生开局、难度、特质目录及当前选择 |
 | `api/day_summary` | 日结数据：现金、销售统计(salesToday/totalSales/stockSpent 等)、服务费用明细与夜间总费用、租金/贷款倒计时 |
+| `api/save_status` | 当前槽位的游戏原生文件完整性检查、必要存档键和已写入的日期与现金 |
 | `api/debug/inventory` | 背包调试信息 |
 | `api/debug/grids` | 各物品栏网格状态调试 |
 | `api/debug/zones` | 顾客展示区、谈判区、背包等六个区域的物品调试 |
@@ -62,9 +63,14 @@ Windows 上推荐使用仓库根的 `build.ps1`（自动解析 dotnet 与 Manage
 - `clear_counter` — 把展示区和谈判区里的玩家自有物品收回背包，避免柜台被占满后顾客无法摆货
 - `end_day` — 打开日结界面
 - `sleep` / `sleep_confirm` — 睡觉并确认，进入下一天
+- `set_nightly_service {"id":"INSURANCE_SERVICE","enabled":true}` — 睡眠面板打开时变更已解锁、可切换的夜间服务
+
+收到睡眠确认后，等店铺进入次日早晨，再用 `api/save_status` 核对 `intact`、`hasSaveKeys`、`savedDay` 和 `savedCash`。保存检查沿用游戏文件格式。需要验证游戏能完整重载时，再从主菜单继续该实验档。
+存档状态端点只读当前槽位与游戏索引。此读取在 Mod 清单中声明为 `files` 能力。
 
 ### 物品与交易
-- `select_item {"id": <itemId>}` — 把物品移入谈判区（依次搜索顾客展示区、背包、展示网格、谈判区）
+- `select_item {"uid": <uid>}` — 把指定一摞物品移入谈判区。也可传 `id` 按物品标识选取首个匹配项
+- `display_item {"uid": <uid>}` — 开门前把指定一摞自有货物放入展示柜
 - `unselect_item` — 把谈判区物品移回
 - `buy_from_table` / `buy_all_from_table` — 按当前谈判价买入（单个/全部）
 - `sell_from_table {"id": <itemId>}` / `sell_all_from_table` — 卖出
@@ -86,29 +92,15 @@ Windows 上推荐使用仓库根的 `build.ps1`（自动解析 dotnet 与 Manage
 - 已实测：导师、伦警官等完整对话可纯 API 读完并推进；选项列表会给出每项文本和 `enabled`，但截至 M3 回归仍未遇到真实选项场景，选择动作尚未实测。
 - 注意 `active` 字段以"当前对话未结束"判定；游戏内 `isConversationActiveFlag` 不可靠（对话中仍为 0）。
 
-## 策略自主经营（M3，已验收）
+## 策略客户端
 
-`tools/agent_loop.py` 按约定策略自动完成开局、每日营业、买卖、议价、对话、日结和睡觉：
+游戏能力与协议在本工程维护。策略、基线、配置和实验工具在同级的 `Probably-Stolen-Strategies` 工程维护，经公开 HTTP 或 MCP 接口连接游戏。
 
-```
-cd tools
-python agent_loop.py --days 2
-python agent_loop.py --config strategy.json
-python agent_loop.py --no-new-game  # 继续当前对局；新开一局不要使用此参数
-```
-
-默认策略为 `normal` 难度、`saving` + `bad_lease` 特质、不跳过剧情。JSON 配置可覆盖：`buy_max_ratio`（收购价/估值上限）、`budget_reserve`（现金安全储备）、`sell_markup_pct`、`buy_discount_pct`、`max_leave_chance`、`min_success_chance`、`never_sell_ids`、`action_delay` 及开局参数。
-
-每天关店后输出两行机器可读记录：`DAY_REPORT` 是收支与日结摘要，`STRATEGY_NOTES` 是下一日策略讨论要点。完整运行日志保存在 `tools/agent_loop_last.log`。
-
-2026-11-28 最终回归从主菜单新开一局，连续自主经营 2 天并进入第 3 天早晨：
-- 第 1 天：买入 5 件商品，向两位星际客卖出 4 件并真实触发加价议价；`salesToday=96`、`stockSpent=95`、日结现金 `751`。
-- 第 2 天：连续买入 6 件合成肉；当日没有匹配库存的买家，`salesToday=0`、累计 `stockSpent=245`、日结现金 `596`。
-- 两天均输出日结报告和策略讨论要点；开局→开门→对话→交易→议价→日结→睡觉全链路通过。真实对话选项场景未出现，不作已验证声明。
+此前随桥接仓库维护的策略脚本、配置和 A/B 数据可在拆分前的提交中查阅。 [历史版本](https://github.com/bit-collusion/Probably-Stolen-MCP/tree/e4da9e4d962229f4e9eb32938ff26093ffe0dbe1)
 
 ## MCP 与 Harness 接入（M4，已验收）
 
-`tools/mcp_server.py` 是仅使用 Python 标准库的 stdio MCP 薄封装，把现有 HTTP API 暴露为 35 个标准工具；不修改游戏状态、不引入新逆向，也不要求安装 MCP SDK。客户端配置、工具清单、调用示例和典型玩法 Prompt 见 `HARNESS.md`。其他语言也可跳过 MCP，直接连接语言无关的 HTTP+JSON API。
+`tools/mcp_server.py` 是仅使用 Python 标准库的 stdio MCP 薄封装，把现有 HTTP API 暴露为 38 个标准工具。客户端配置、工具清单、调用示例和典型玩法 Prompt 见 `HARNESS.md`。其他语言也可跳过 MCP，直接连接语言无关的 HTTP+JSON API。
 
 2026-11-28 使用官方 Python MCP SDK 完成真实验收：协议 `2025-11-25`，通过 stdio 调用适配器，从主菜单开局并经营完整 1 天，买入 5 件、卖出 4 件、执行 2 次加价议价；日结 `salesToday=108`、`stockSpent=95`、现金 `763`，随后睡觉进入下一天。结果保存在 `tools/mcp_regression_last.json`。本轮真实对话选项仍未出现（`choices=0`）。
 

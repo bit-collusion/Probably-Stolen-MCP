@@ -38,24 +38,16 @@ curl -X POST http://127.0.0.1:39777/api/action -d '{"action":"to_menu"}'
 cp "$SAVEDIR/snap_myexperiment.es3" "$SAVEDIR/save_33.es3"
 
 # 5. 继续游戏
-curl -X POST http://127.0.0.1:39777/api/action -d '{"action":"continue_run"}'
+curl -X POST http://127.0.0.1:39777/api/action -d '{"action":"continue_run","slot":33}'
 ```
 
 ## continue_run 的实现路径
 
-游戏主菜单「继续」按钮的真实流程（IL 逆向确认）：
+Mod 按存档列表的 `LoadGameUI` 路径设置槽号和存档名，再启动加载。传 `slot` 可指定槽位，省略时选游戏存档列表中的最近一槽。加载前用游戏原生文件检查和 ES3 必要键验证存档。早期桥接版本沿用的继续／特质界面路径没有设置槽位，实盘复现过因此意外新开档。
 
-```
-MainMenuUIController.OnContinueClick
-  -> ES3 检查失败时弹确认面板（此时不能强穿，否则会开新档）
-  -> NewGamePerksUI.Open（特质界面，继续存档也会经过）
-OnPerkFinishedClick -> CloseNewGameMenu + StartNewGameClick
-  -> StartBlackscreenSequence -> 场景加载 -> 读档
-```
+跨日回归先用 `api/save_status` 检查落盘的日期、现金和槽号，再从主菜单读回同一槽，核对游戏状态。
 
-Mod 的 `continue_run` 动作复刻该路径：`OnContinueClick()` 后检查
-`NewGamePerksUI.IsOpen`，未打开说明被确认面板拦截，直接报错返回；
-打开了才调 `OnPerkFinishedClick()`。
+开新局时使用 `api/newgame` 返回的原生 `scenarioId`。游戏用职业类型和 ID 生成存档预览。旧版桥接在创建新局时留下空职业，游戏会把该预览命名为「存档已损坏」。文件完整性、必要键与职业预览各自有可独立核对的字段。
 
 ## 已知坑（实测发现）
 
@@ -72,8 +64,6 @@ Mod 的 `continue_run` 动作复刻该路径：`OnContinueClick()` 后检查
    对拍时请用现金、日期、库存数，不要用 runNumber。
 4. **to_menu 不保存**：回主菜单前若想保留进度，先 `end_day` + `sleep` +
    `sleep_confirm`。
-5. **continue_run 加载的是"最新"槽位**：快照必须覆盖到当前最新槽位
-   （mtime 最新的 `save_N.es3`），否则静默加载别的档。
-   `strategy_runner.py` / `experiment_rep_traffic.py` 的 `--slot` 缺省即自动探测。
-   插曲：一次 stray `new_game` 新建了槽位，导致后续"恢复快照"实际玩的是新档——
-   实验前务必确认槽位。
+5. **快照实验显式指定槽位**。同级策略工程的历史脚本 `strategy_runner.py` 和 `experiment_rep_traffic.py`
+   会把 `--slot` 指定的槽号传给 `continue_run`。省略 `--slot` 时，脚本先探测磁盘上
+   最近修改的槽，再将该槽号显式传入。

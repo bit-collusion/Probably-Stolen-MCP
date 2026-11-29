@@ -4,11 +4,11 @@
 
 - **存档快照**：`snap_abtest.es3`（第 8 天早晨，现金 600，库存 31 件，距交租 6 天），三组均从同一快照恢复。
 - **运行方式**：无头模式（`-batchmode -nographics`），Time.timeScale = 3，每组连续经营 5 天。
-- **参与策略组**（`strategies/*.json`）：
+- **参与策略组**（现位于同级 `Probably-Stolen-Strategies/legacy/strategies`）：
   - `conservative_retail`：稳健零售，不议价，收购上限 buy_max_ratio = 0.85。
   - `intel_speculator`：情报投机，事件驱动（event_driven）模块读取市场行情，滞销囤货 / 短缺停购待涨。
   - `scavenger_flip`：拾荒倒卖，压价收购（0.7 上限），积极议价。
-- **原始数据**：`tools/ab_conservative_retail.json`、`tools/ab_intel_speculator.json`、`tools/ab_scavenger_flip.json`（由运行日志逐日 STRATEGY_DAY 记录重建，格式与 strategy_runner 输出一致）。
+- 原始数据现位于同级策略工程的 `legacy/tools/ab_*.json`，由逐日 `STRATEGY_DAY` 记录重建，格式与 `strategy_runner.py` 的输出一致。
 - **对比表生成**：`python tools/ab_compare.py tools/ab_*.json`。
 
 ## 结果

@@ -9,7 +9,7 @@
 - A 对照组：3 天，零议价（`sell_markup_pct=0, buy_discount_pct=0`）。
 - B 实验组：3 天，每次出售强制 markup 30%（不做成功率/离场率门控）。
 - 每天记录：五轨声望、每位顾客的派系/意图、议价尝试与离场。
-- 脚本：`tools/experiment_rep_traffic.py`，完整数据见 `experiment_rep_traffic_last.json`。
+- 历史脚本迁至同级策略工程的 `legacy/tools/experiment_rep_traffic.py`。完整数据见 `experiment_rep_traffic_last.json`。
 
 ## 结果
 

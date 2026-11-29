@@ -9,8 +9,7 @@ namespace AIBridge
     /// <summary>
     /// Routes API requests to game state reads / actions.
     /// Always executed on the Unity main thread (via BridgeBehaviour.Update).
-    /// Uses direct references to public game types only; one literal-name
-    /// private field lookup (allowed, free of capabilities).
+    /// Uses public game types and literal-name private field lookups.
     /// </summary>
     public static class ApiHandlers
     {
@@ -21,6 +20,28 @@ namespace AIBridge
         private static readonly FieldInfo storeGridInvField =
             typeof(PlayerStore).GetField("gridInv",
                 BindingFlags.NonPublic | BindingFlags.Instance);
+
+        private static readonly FieldInfo endingIdField =
+            typeof(GameOverUIManager).GetField("endingId",
+                BindingFlags.NonPublic | BindingFlags.Instance);
+
+        private static EndOfDayUIManager confirmedSleepPanel;
+        private static int confirmedSleepDay;
+
+        private static bool SleepConfirmationPending(EndOfDayUIManager panel)
+        {
+            return panel != null && panel == confirmedSleepPanel
+                && confirmedSleepDay == StoreStation.Instance.dayCounter;
+        }
+
+        private static bool CanVisitDumpingGround(PlayerStore store, MapUIManager map, AfterhourLocation location)
+        {
+            var dayEnd = EndOfDayUIManager.Instance;
+            return store.storeState == PlayerStore.StoreState.CLOSED && store.isAfterhoursIntroduced
+                && !map.IsOutside && !map.IsInTransit && location != null && location.IsAvailable()
+                && dayEnd != null && !dayEnd.IsOpen && !SleepConfirmationPending(dayEnd)
+                && store.lastAfterhourOutingDay != StoreStation.Instance.dayCounter;
+        }
 
         /// <summary>All player-owned grids: the store inventory plus the private gridInv.</summary>
         private static IEnumerable<GameGridInventory> GetPlayerGrids(PlayerStore ps)
@@ -139,6 +160,7 @@ namespace AIBridge
                 case "api/dialogue": return Ok(BuildDialogue());
                 case "api/newgame": return Ok(BuildNewGame());
                 case "api/day_summary": return Ok(BuildDaySummary());
+                case "api/save_status": return Ok(BuildSaveStatus());
                 case "api/events": return Ok(BuildEvents());
                 case "api/calendar": return Ok(BuildCalendar());
                 case "api/wanted": return Ok(BuildWanted());
@@ -167,6 +189,16 @@ namespace AIBridge
             string scene = null;
             try { scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name; } catch { }
             o["scene"] = scene;
+            var gameOver = GameOverUIManager.Instance;
+            if (gameOver != null && gameOver.IsShowing)
+            {
+                o["ending"] = new JObject
+                {
+                    ["id"] = endingIdField?.GetValue(gameOver) as string,
+                    ["reason"] = gameOver.reason != null ? gameOver.reason.text : null,
+                    ["description"] = gameOver.description != null ? gameOver.description.text : null
+                };
+            }
             bool inMenu = MainMenuUIController.Instance != null;
             bool hasRun = PlayerStore.IsInstanceExist() && !inMenu;
             o["hasRun"] = hasRun;
@@ -175,6 +207,8 @@ namespace AIBridge
             var ps = PlayerStore.Instance;
             o["storeName"] = ps.storeName;
             o["playerName"] = ps.playerName;
+            o["startScenarioId"] = ps.startScenarioId;
+            o["difficultyId"] = ps.difficultyId;
             o["storeState"] = Safe(() => ps.storeState.ToString());
             o["cash"] = Safe(() => ps.GetCash());
             o["wildFavor"] = ps.wildFavor;
@@ -182,6 +216,13 @@ namespace AIBridge
             o["rentValue"] = ps.rentValue;
             o["dayUntilLoan"] = ps.dayUntilLoan;
             o["loanValue"] = ps.loanValue;
+            o["nextPaymentAmount"] = ps.isPayingMortgage ? ps.mortgageWeeklyPayment
+                : ps.IsPayingRent() ? ps.GetRentValue() : 0;
+            o["isPayingRent"] = ps.IsPayingRent();
+            o["isPayingMortgage"] = ps.isPayingMortgage;
+            o["propertyPaid"] = ps.IsPropertyPaid;
+            o["propertyBoughtAt"] = ps.IsPropertyPaid ? (int?)ps.propertyBoughtAt : null;
+            o["mortgagePaymentsRemaining"] = ps.isPayingMortgage ? (int?)ps.mortgageWeekLeft : null;
             o["runNumber"] = ps.runNumber;
             o["attractiveness"] = Safe(() => ps.GetCurrentStoreAttractiveness());
             o["totalEstimatedValue"] = Safe(() => ps.GetTotalEstimatedValue());
@@ -190,6 +231,23 @@ namespace AIBridge
             o["canNextClient"] = Safe(() => ps.CanNextClient());
             o["canEndDay"] = Safe(() => ps.CanEndDay());
             o["canDismissClient"] = Safe(() => ps.CanDismissCurrentClient());
+            if (ps.storeState == PlayerStore.StoreState.CLOSED && MapUIManager.Instance != null)
+            {
+                var map = MapUIManager.Instance;
+                var dumpingGround = ModHelper.GetAfterhourLocation("dumping_ground");
+                bool atDumpingGround = map.Current?.Id == "dumping_ground";
+                o["afterhours"] = new JObject
+                {
+                    ["outside"] = map.IsOutside,
+                    ["inTransit"] = map.IsInTransit,
+                    ["atDumpingGround"] = atDumpingGround,
+                    ["canVisitDumpingGround"] = CanVisitDumpingGround(ps, map, dumpingGround),
+                    ["canSearch"] = atDumpingGround && !map.IsInTransit && ScavHelper.CanScavenge(),
+                    ["searchesLeft"] = atDumpingGround ? ScavHelper.GetScavTimeLeft() : 0,
+                    ["minorInjuryChance"] = atDumpingGround ? ScavHelper.GetMinorWoundChance() : 0,
+                    ["majorInjuryChance"] = atDumpingGround ? ScavHelper.GetMajorWoundChance() : 0
+                };
+            }
             o["dialogueActive"] = Safe(() =>
             {
                 var dm = DialogUIManager.Instance;
@@ -239,14 +297,84 @@ namespace AIBridge
             return o;
         }
 
+        private static JObject BuildSaveStatus()
+        {
+            if (!PlayerStore.IsInstanceExist() || MainMenuUIController.Instance != null)
+                return new JObject { ["hasRun"] = false };
+
+            var ps = PlayerStore.Instance;
+            var status = ReadSlotStatus(ps.saveSlotId);
+            status["hasRun"] = true;
+            status["runNumber"] = ps.runNumber;
+            return status;
+        }
+
+        private static JObject ReadSlotStatus(int slot)
+        {
+            string path = SaveFiles.AbsolutePath(SaveFiles.Slot(slot));
+            string reason;
+            bool intact = SaveFiles.IsSaveFileIntact(path, out reason);
+            var status = new JObject
+            {
+                ["slot"] = slot,
+                ["intact"] = intact
+            };
+            if (!intact)
+            {
+                status["detail"] = reason;
+                return status;
+            }
+
+            try
+            {
+                // Read the same keys and preview the game writes. Avoid IndexLoad here:
+                // on an index error its recovery path can modify files.
+                status["hasSaveKeys"] = ES3.KeyExists("playerStore", path)
+                    && ES3.KeyExists("storeStation", path);
+                var preview = ES3.Load("preview_" + slot, SaveFiles.Index, default(SavePreviewData));
+                if (preview != null)
+                {
+                    status["savedDay"] = preview.dayCount;
+                    status["savedCash"] = preview.credit;
+                    status["startScenarioId"] = preview.startScenarioId;
+                    status["startName"] = preview.startName;
+                }
+            }
+            catch (Exception e)
+            {
+                status["detail"] = e.Message;
+            }
+            return status;
+        }
+
         private static JObject BuildInventory()
         {
             var items = new JArray();
             if (PlayerStore.IsInstanceExist())
+            {
+                var emp = EmporiumEntry.Instance;
+                var showcase = emp?.showcaseElement?.childItems;
+                var selectable = new HashSet<GameItem>();
+                if (emp != null)
+                    foreach (var grid in NegotiationSources(emp))
+                        if (grid?.childItems != null) selectable.UnionWith(grid.childItems);
                 foreach (var item in GetAllPlayerItems(PlayerStore.Instance))
-                    items.Add(ItemToJson(item));
+                {
+                    var row = ItemToJson(item);
+                    row["displayed"] = showcase != null && showcase.Contains(item);
+                    row["selectableByUid"] = selectable.Contains(item);
+                    row["inPlayerInventory"] = emp?.invElement?.childItems?.Contains(item) == true;
+                    items.Add(row);
+                }
+            }
             return new JObject { ["items"] = items, ["count"] = items.Count };
         }
+
+        private static GameInventory[] NegotiationSources(EmporiumEntry emp) => new GameInventory[]
+        {
+            emp.frontInvinvElement, emp.invElement, emp.backInvinvElementCounter,
+            emp.backInvinvElement, emp.showcaseElement
+        };
 
         private static JObject BuildClient()
         {
@@ -395,9 +523,21 @@ namespace AIBridge
         private static JObject BuildNewGame()
         {
             var o = new JObject();
-            o["inMainMenu"] = MainMenuUIController.Instance != null && !PlayerStore.IsInstanceExist();
+            o["inMainMenu"] = MainMenuUIController.Instance != null;
             o["difficulties"] = new JArray();
             o["perks"] = new JArray();
+            o["scenarios"] = new JArray();
+            try
+            {
+                o["scenarios"] = new JArray(StartingScenario.GetVisible().Select(s => new JObject
+                {
+                    ["id"] = s.id,
+                    ["title"] = StripTags(s.GetTitle()),
+                    ["canStart"] = s.CanStart(),
+                    ["skipIntro"] = s.skipIntro
+                }));
+            }
+            catch (Exception e) { o["scenariosError"] = e.Message; }
             try
             {
                 var diffs = new JArray();
@@ -442,6 +582,7 @@ namespace AIBridge
                     o["current"] = new JObject
                     {
                         ["difficultyId"] = ngd.difficultyId,
+                        ["scenarioId"] = ngd.startScenarioId,
                         ["skipIntro"] = ngd.skipIntro,
                         ["endlessMode"] = ngd.endlessMode,
                         ["traits"] = ngd.startingPerks != null
@@ -540,6 +681,7 @@ namespace AIBridge
                         ["name"] = s.displayName,
                         ["cost"] = s.cost,
                         ["unlocked"] = s.unlocked,
+                        ["onCooldown"] = s.IsOnCooldown(),
                         ["isUsing"] = s.isUsing,
                         ["mandatory"] = s.isMandatory
                     });
@@ -568,13 +710,19 @@ namespace AIBridge
                     foreach (var client in mgr.GetClientStack())
                     {
                         if (client == null) continue;
-                        arr.Add(new JObject
+                        var entry = new JObject
                         {
                             ["name"] = client.displayName,
                             ["id"] = client.identifier,
                             ["faction"] = client.clientFaction,
                             ["intent"] = client.clientIntent.ToString()
-                        });
+                        };
+                        if (client.IsClientBuying())
+                        {
+                            entry["budget"] = Safe(() => client.GetBudget());
+                            AddBuyingDemand(entry, client);
+                        }
+                        arr.Add(entry);
                     }
                 }
             }
@@ -610,25 +758,7 @@ namespace AIBridge
                 o["isBusinessComplete"] = client.isBusinessComplete;
                 o["buyPriceModifier"] = JToken.FromObject(client.buyPriceModifier);
                 o["sellPriceModifier"] = JToken.FromObject(client.sellPriceModifier);
-                // What the client wants to buy (BUY intent): item ids / tags.
-                var wantIds = new JArray();
-                try
-                {
-                    if (client.clientBuyingIdList != null)
-                        foreach (var s in client.clientBuyingIdList)
-                            if (!string.IsNullOrEmpty(s)) wantIds.Add(s);
-                }
-                catch { }
-                o["buyingIdList"] = wantIds;
-                var wantTags = new JArray();
-                try
-                {
-                    if (client.clientBuyingTagList != null)
-                        foreach (var t in client.clientBuyingTagList)
-                            wantTags.Add(t.ToString());
-                }
-                catch { }
-                o["buyingTagList"] = wantTags;
+                AddBuyingDemand(o, client);
             }
 
             // Customer's goods for sale live on frontInvinvElement (display
@@ -673,10 +803,24 @@ namespace AIBridge
             try
             {
                 if (ps.currentNegociatedItem != null)
+                {
                     o["negotiatedItem"] = ItemToJson(ps.currentNegociatedItem);
+                    if (client != null && client.IsClientBuying())
+                        o["canSellNegotiatedItem"] = Safe(() => ps.CanSellItemFromTable());
+                    if (client != null && client.IsClientSelling())
+                        o["canBuyNegotiatedItem"] = Safe(() => ps.CanBuyItemFromTable());
+                }
             }
             catch { }
             return o;
+        }
+
+        private static void AddBuyingDemand(JObject o, StoreClient client)
+        {
+            o["buyingIdList"] = new JArray(client.clientBuyingIdList?.Where(id => !string.IsNullOrEmpty(id))
+                ?? Enumerable.Empty<string>());
+            o["buyingTagList"] = new JArray(client.clientBuyingTagList?.Where(tag => !string.IsNullOrEmpty(tag))
+                ?? Enumerable.Empty<string>());
         }
 
         private static JObject ItemToJson(GameItem item)
@@ -786,11 +930,18 @@ namespace AIBridge
                             return (400, Err("incompatible perks: " + p.id + " vs " + clash.id));
                     }
 
+                    string scenarioId = cmd.Value<string>("scenarioId") ?? "apprentice";
+                    var scenario = StartingScenario.Get(scenarioId);
+                    if (scenario == null || !scenario.CanStart())
+                        return (400, Err("unavailable starting scenario: " + scenarioId));
+
                     NewGameData.HardReset();
                     var ngd = NewGameData.Instance;
+                    ngd.startType = scenario.startType;
+                    ngd.startScenarioId = scenario.id;
                     ngd.difficultyId = diff.id;
                     ngd.hardMode = diff.IsAtLeast(Difficulty.HARD);
-                    ngd.skipIntro = cmd.Value<bool?>("skipIntro") ?? false;
+                    ngd.skipIntro = scenario.skipIntro || (cmd.Value<bool?>("skipIntro") ?? false);
                     ngd.endlessMode = cmd.Value<bool?>("endless") ?? false;
                     ngd.startingPerks.Clear();
                     foreach (var p in perks) ngd.startingPerks.Add(p);
@@ -803,7 +954,7 @@ namespace AIBridge
 
                     menu.CloseNewGameMenu();
                     menu.StartNewGameClick();
-                    result = "new game starting: difficulty=" + diff.id
+                    result = "new game starting: scenario=" + scenario.id + " difficulty=" + diff.id
                              + " perks=[" + string.Join(",", perkIds) + "]"
                              + " skipIntro=" + ngd.skipIntro + " endless=" + ngd.endlessMode;
                     break;
@@ -871,9 +1022,12 @@ namespace AIBridge
                     // its onSlotAddItemEndFunc to PlayerStore.AddedItemToWeightedArea,
                     // which sets currentNegociatedItem (verified by IL xref).
                     string id = cmd.Value<string>("id");
+                    int? uid = cmd.Value<int?>("uid");
                     int? index = cmd.Value<int?>("index");
-                    if (string.IsNullOrWhiteSpace(id) && !index.HasValue)
-                        return (400, Err("select_item requires a non-empty id or a non-negative index"));
+                    if (string.IsNullOrWhiteSpace(id) && !index.HasValue && !uid.HasValue)
+                        return (400, Err("select_item requires a non-empty id, uid or index"));
+                    if (uid.HasValue && uid.Value < 0)
+                        return (400, Err("uid must be non-negative"));
                     if (index.HasValue && index.Value < 0)
                         return (400, Err("index must be non-negative"));
                     if (!ps.IsClientPresent()) return (409, Err("no client present"));
@@ -882,19 +1036,17 @@ namespace AIBridge
                     var zone = emp.backInvinvElement;
                     if (zone == null) return (409, Err("no negotiation zone"));
                     GameItem found = null;
-                    GameInventory source = null;
-                    foreach (var grid in new GameInventory[] {
-                        emp.frontInvinvElement, emp.invElement, emp.backInvinvElementCounter,
-                        emp.backInvinvElement })
+                    foreach (var grid in NegotiationSources(emp))
                     {
                         if (grid == null) continue;
                         List<GameItem> list = null;
                         try { list = grid.childItems; } catch { }
                         if (list == null) continue;
                         GameItem cand = null;
-                        if (id != null) cand = list.FirstOrDefault(i => i != null && i.identifier == id);
+                        if (uid.HasValue) cand = list.FirstOrDefault(i => i != null && i.GetUniqueID() == uid.Value);
+                        else if (id != null) cand = list.FirstOrDefault(i => i != null && i.identifier == id);
                         else if (index.HasValue) cand = (index.Value >= 0 && index.Value < list.Count) ? list[index.Value] : null;
-                        if (cand != null) { found = cand; source = grid; break; }
+                        if (cand != null) { found = cand; break; }
                     }
                     if (found == null) return (404, Err("item not found on counters/inventory"));
                     // Canonical placement path (same as GraphUtils.TryAcceptAll):
@@ -906,6 +1058,23 @@ namespace AIBridge
                     if (moved <= 0)
                         return (409, Err("slot refused the item"));
                     result = "item selected: " + found.identifier + " x" + moved;
+                    break;
+                }
+
+                case "display_item": {
+                    int? uid = cmd.Value<int?>("uid");
+                    if (!uid.HasValue || uid < 0) return (400, Err("display_item requires a non-negative uid"));
+                    if (ps.storeState != PlayerStore.StoreState.MORNING)
+                        return (409, Err("merchandise must be displayed before opening"));
+                    var emp = EmporiumEntry.Instance;
+                    if (emp?.invElement == null || emp.showcaseElement == null)
+                        return (409, Err("inventory or showcase is unavailable"));
+                    var item = emp.invElement.childItems.FirstOrDefault(i => i != null && i.GetUniqueID() == uid.Value);
+                    if (item == null) return (404, Err("item not found in the player inventory"));
+                    var slot = emp.showcaseElement.TryFindOneValidInventorySlot(item);
+                    if (slot == null || slot.numTransfer <= 0 || slot.TryAcceptOnce(item.unitCount) <= 0)
+                        return (409, Err("showcase cannot accept this item"));
+                    result = "displayed: " + item.identifier;
                     break;
                 }
 
@@ -1018,29 +1187,112 @@ namespace AIBridge
                     result = "day ended";
                     break;
 
+                case "afterhours_dumping_ground": {
+                    var map = MapUIManager.Instance;
+                    var location = ModHelper.GetAfterhourLocation("dumping_ground");
+                    if (map == null || !CanVisitDumpingGround(ps, map, location))
+                        return (409, Err("the dumping ground is not currently available"));
+                    map.Travel(location);
+                    result = "travelling to the dumping ground";
+                    break;
+                }
+
+                case "afterhours_search": {
+                    var map = MapUIManager.Instance;
+                    if (map == null || map.IsInTransit || map.Current?.Id != "dumping_ground"
+                        || !ScavHelper.CanScavenge())
+                        return (409, Err("scavenging is not currently available"));
+                    map.ScavengeButtonClick();
+                    result = "used one scavenging attempt";
+                    break;
+                }
+
+                case "afterhours_return": {
+                    var map = MapUIManager.Instance;
+                    var emp = EmporiumEntry.Instance;
+                    if (map == null || map.IsInTransit || map.Current?.Id != "dumping_ground" || emp == null)
+                        return (409, Err("there is no dumping ground visit to finish"));
+                    var pockets = new GameInventory[] { emp.afterhourPocketSlotInvLeft, emp.afterhourPocketSlotInvRight };
+                    int collected = 0;
+                    if (emp.afterhourInventory?.childItems != null)
+                        foreach (var item in emp.afterhourInventory.childItems.Where(item => item != null)
+                            .OrderByDescending(item => item.GetBaseValue()).ToArray())
+                            foreach (var pocket in pockets)
+                            {
+                                var slot = pocket?.TryFindOneValidInventorySlot(item);
+                                if (slot == null || slot.numTransfer <= 0) continue;
+                                int moved = slot.TryAcceptOnce(item.unitCount);
+                                if (moved <= 0) continue;
+                                collected += moved;
+                                break;
+                            }
+                    map.ReturnNow();
+                    result = "returning from the dumping ground; pocketed units: " + collected;
+                    break;
+                }
+
                 case "sleep": {
-                    // Mirror of StoreBedroll.OnClick: only valid after EndDay
-                    // (storeState CLOSED). Opens the end-of-day summary UI.
                     if (ps.storeState != PlayerStore.StoreState.CLOSED)
                         return (409, Err("store not CLOSED; call end_day first"));
-                    try { PaperUIManager.Instance.CloseAllPaperUIForSleep(); } catch { }
-                    if (EndOfDayUIManager.Instance == null)
-                        return (409, Err("end-of-day UI not available"));
-                    EndOfDayUIManager.Instance.OpenUI();
+                    var panel = EndOfDayUIManager.Instance;
+                    if (panel == null || panel.UI == null)
+                        return (409, Err("end-of-day window is missing; reopening the run from its last save is required"));
+                    if (SleepConfirmationPending(panel))
+                        return (409, Err("sleep already confirmed for today"));
+                    if (!panel.IsOpen)
+                    {
+                        var bedroll = UnityEngine.Object.FindObjectOfType<StoreBedroll>();
+                        if (bedroll == null) return (409, Err("store bedroll is unavailable"));
+                        bedroll.OnClick();
+                    }
+                    if (!panel.IsOpen)
+                        return (409, Err("bedroll did not open the end-of-day window"));
                     result = "sleep ui opened";
                     break;
                 }
 
-                case "sleep_confirm":
+                case "set_nightly_service": {
+                    string id = cmd.Value<string>("id");
+                    bool? enabled = cmd.Value<bool?>("enabled");
+                    if (string.IsNullOrWhiteSpace(id) || !enabled.HasValue)
+                        return (400, Err("set_nightly_service requires id and enabled"));
+                    var panel = EndOfDayUIManager.Instance;
+                    if (ps.storeState != PlayerStore.StoreState.CLOSED || panel == null || !panel.IsOpen)
+                        return (409, Err("open the end-of-day window before changing services"));
+                    if (SleepConfirmationPending(panel))
+                        return (409, Err("sleep already confirmed for today"));
+                    var service = ps.storeService?.FirstOrDefault(s => s != null && s.id == id);
+                    if (service == null) return (404, Err("nightly service not found"));
+                    if (!service.unlocked || service.isMandatory || service.IsOnCooldown())
+                        return (409, Err("nightly service is not toggleable"));
+                    if (service.isUsing != enabled.Value)
+                    {
+                        service.isUsing = enabled.Value;
+                        TutorialUIManager.Instance?.DisableNightlyServiceTutorial();
+                        panel.RefreshUI();
+                    }
+                    result = id + (enabled.Value ? " enabled" : " disabled");
+                    break;
+                }
+
+                case "sleep_confirm": {
                     // Confirms the end-of-day screen: saves and advances to the
                     // next day (game autosaves on sleep).
                     if (ps.storeState != PlayerStore.StoreState.CLOSED)
                         return (409, Err("store not CLOSED; call end_day first"));
-                    if (EndOfDayUIManager.Instance == null || !EndOfDayUIManager.Instance.IsOpen)
+                    var panel = EndOfDayUIManager.Instance;
+                    if (SleepConfirmationPending(panel))
+                        return (409, Err("sleep already confirmed for today"));
+                    if (panel == null || !panel.IsOpen)
                         return (409, Err("end-of-day UI is not open; call sleep first"));
-                    EndOfDayUIManager.Instance.OnEndDayButtonClick();
-                    result = "sleep confirmed; saving";
+                    // The game's fade/saving callback runs later. Do not start a
+                    // second settlement if a client repeats the request.
+                    confirmedSleepPanel = panel;
+                    confirmedSleepDay = StoreStation.Instance.dayCounter;
+                    panel.OnEndDayButtonClick();
+                    result = "sleep confirmed; verify next morning and save status";
                     break;
+                }
 
                 case "buy_from_table":
                     if (!ps.IsClientPresent()) return (409, Err("no client present"));
@@ -1108,24 +1360,30 @@ namespace AIBridge
                     break;
                 }
                 case "continue_run": {
-                    // From the main menu: continue the latest save (same as the
-                    // menu's Continue button).
                     if (hasRealRun)
                         return (409, Err("already in a run; use to_menu first"));
                     var mm = MainMenuUIController.Instance;
                     if (mm == null) return (409, Err("main menu not available"));
-                    // No pre-check for an existing save: SaveManager.HasSave
-                    // only reflects the item-graph saveJson cache, not the
-                    // slot files. Real menu flow is OnContinueClick -> perks
-                    // screen -> OnPerkFinishedClick -> StartNewGameClick.
-                    // If the ES3 check inside OnContinueClick fails it shows
-                    // a confirm panel instead of the perk screen; do NOT force
-                    // through that (it would start a fresh game).
-                    mm.OnContinueClick();
-                    if (!NewGamePerksUI.IsOpen)
-                        return (409, Err("continue blocked by confirm panel (no resumable save?)"));
-                    mm.OnPerkFinishedClick();
-                    result = "continuing latest save";
+                    int? slot = cmd.Value<int?>("slot");
+                    if (slot < 0) return (400, Err("slot must be non-negative"));
+                    if (!slot.HasValue)
+                        slot = SaveUIManager.GetOrderedSlotIds().Select(id => (int?)id).FirstOrDefault();
+                    if (!slot.HasValue) return (409, Err("no resumable save"));
+                    var saved = ReadSlotStatus(slot.Value);
+                    if (saved.Value<bool?>("intact") != true || saved.Value<bool?>("hasSaveKeys") != true
+                        || saved["savedDay"] == null)
+                        return (409, Err("save slot " + slot.Value + " cannot be loaded: "
+                            + (saved.Value<string>("detail") ?? "save data or preview is missing")));
+
+                    // Use the current LoadGameUI slot path. The old menu
+                    // Continue/perks flow does not set the saved slot.
+                    var data = NewGameData.Instance;
+                    if (data == null) return (409, Err("main menu game data is unavailable"));
+                    data.saveSlot = slot.Value;
+                    data.saveFile = SaveFiles.Slot(slot.Value);
+                    if (LoadGameUI.IsOpen) LoadGameUI.Close();
+                    mm.StartNewGameClick();
+                    result = "loading save slot " + slot.Value;
                     break;
                 }
 
@@ -1135,15 +1393,9 @@ namespace AIBridge
                 // Dev-only actions (experiment infrastructure; exclude from
                 // Workshop release builds or document as debug-only).
                 case "dev_close_ui": {
-                    // Close open UI windows/panels that gate game flow (story
-                    // visits blocked on tablet windows, hand notes, modals).
+                    // Close only these transient panels. CloseAllWindows destroys
+                    // the scene-long end-of-day window even while it is hidden.
                     var closed = new List<string>();
-                    try
-                    {
-                        var cui = CustomUIManager.Instance;
-                        if (cui != null) { cui.CloseAllWindows(); closed.Add("custom_windows"); }
-                    }
-                    catch { }
                     try
                     {
                         var wui = WildUIManager.Instance;
