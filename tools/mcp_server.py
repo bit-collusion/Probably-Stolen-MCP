@@ -25,6 +25,8 @@ QUERIES = {
     "get_event_calendar": ("/api/calendar", "Read forecast of upcoming store events plus rent/loan due dates."),
     "get_wanted_list": ("/api/wanted", "Read wanted-customer posters, capture status and today's wanted visitor."),
     "get_commissions": ("/api/commissions", "Read active faction commissions: requested items, rewards and deadlines."),
+    "get_equipment": ("/api/equipment", "Read owned aquaculture equipment, tank contents and operating state."),
+    "get_sale_interests": ("/api/sale_interests", "Read which owned lots each current or waiting buyer is interested in according to the game. The negotiated quote remains authoritative."),
 }
 
 ACTIONS = {
@@ -48,6 +50,15 @@ ACTIONS = {
     "display_item": ("display_item", "Put an owned inventory stack in the showcase before opening.", {
         "uid": {"type": "integer", "minimum": 0},
     }, ["uid"]),
+    "move_owned_item": ("move_owned_item", "Move an owned item to the player's inventory or a supported machine slot.", {
+        "uid": {"type": "integer", "minimum": 0},
+        "machineUid": {"type": "integer", "minimum": 0},
+        "destination": {"type": "string", "enum": ["inventory", "tank", "water", "dispenser", "butcher"]},
+    }, ["uid", "destination"]),
+    "use_owned_item_on": ("use_owned_item_on", "Apply an owned item's native interaction to another owned item.", {
+        "uid": {"type": "integer", "minimum": 0},
+        "targetUid": {"type": "integer", "minimum": 0},
+    }, ["uid", "targetUid"]),
     "buy_from_table": ("buy_from_table", "Buy the currently negotiated customer item.", {}, []),
     "buy_all_from_table": ("buy_all_from_table", "Buy all currently offered customer items.", {}, []),
     "sell_from_table": ("sell_from_table", "Sell the currently negotiated player item; optionally specify its id.", {

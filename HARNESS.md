@@ -46,6 +46,12 @@ HTTP 服务仅监听本机回环地址，不开放局域网或公网。
 | `get_event_calendar` | 事件预报队列与租金/贷款到期日 |
 | `get_wanted_list` | 通缉海报、抓捕状态与当日通缉访客 |
 | `get_commissions` | 派系委托：需求物品、奖励与期限 |
+| `get_equipment` | 自有养殖设备、储水、投放物、鱼的体重与状态 |
+| `get_sale_interests` | 当前和候场买家的预算、同款限制及符合原生购买条件的自有批次 UID |
+
+`get_sale_interests` 返回 `current` 和按游戏队列排序的 `waiting`。每位买家的 `acceptedUids` 从柜台、背包、后仓及陈列柜等可参与谈判的自有批次中筛出。游戏允许买家通过专用规则选货，需求标签为空时也可能返回匹配批次。提交交易前请用谈判台上的原生报价核对预算。
+
+`get_inventory` 的 `liquidVolumeMl` 以毫升计量，`waterPurity` 的满量刻度为 10000。便携净水器的 `remainingDurability` 为剩余耐久。对物品使用工具后重新读取批次，可以核对实际消耗及货况变化。
 
 ### 开局与日循环
 
@@ -58,6 +64,10 @@ HTTP 服务仅监听本机回环地址，不开放局域网或公网。
 ### 交易与议价
 
 `select_item`、`unselect_item`、`display_item`、`buy_from_table`、`buy_all_from_table`、`sell_from_table`、`sell_all_from_table`、`accept_barter`、`place_sell`、`place_buy`、`bargain`。
+
+### 设备与物品互动
+
+`move_owned_item` 需要物品 UID 和目的地。可选目的地为 `inventory`、`tank`、`water`、`dispenser` 或 `butcher`。设备目的地还需传入 `machineUid`。`use_owned_item_on` 需要物品和目标两个不同的自有 UID。动作沿用原生格位和互动检查，请在没有顾客正接受服务时使用。
 
 ### 对话
 

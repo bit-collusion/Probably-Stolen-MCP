@@ -4,7 +4,7 @@
 
 - 监听地址：`http://127.0.0.1:39777/`（仅本机回环，不对外开放）
 - 所有接口返回 JSON；读取用 GET，动作用 POST `api/action`，body 为 `{"action": "<name>", ...}`
-- MCP 适配器暴露 38 个标准工具；任意语言也可以直接调用 HTTP API
+- MCP 适配器暴露 42 个标准工具。任意语言也可以直接调用 HTTP API。
 - 本仓库不包含游戏程序、专有 DLL 或编译后的 Mod；游戏需自行购买
 
 > **AI 协作者注意**：接手本项目前请先读 [`HANDOFF.md`](HANDOFF.md)（冷启动交接报告：环境路径、常用命令、已修复的坑、机制结论与下一步方向），再读 `docs/KNOWLEDGE.md`（游戏机制知识库）。
@@ -39,8 +39,8 @@ Windows 上推荐使用仓库根的 `build.ps1`（自动解析 dotnet 与 Manage
 | 路径 | 内容 |
 |---|---|
 | `api/ping` | 存活检查 |
-| `api/state` | 天数、时段、现金、租金倒计时、店铺状态，以及游戏原生结局面板显示时的 `ending` |
-| `api/inventory` | 物品记录、估值和标签。`inPlayerInventory` 标记实际背包，`displayed` 标记陈列，`selectableByUid` 标记当前可按 UID 放上谈判台的物品 |
+| `api/state` | 天数、时段、现金、租金倒计时、店铺状态、原生房契现金价、剩余按揭付款合计及当前原生结局 |
+| `api/inventory` | 物品记录、估值和标签。`conditionValue` 是含容器内容的原生货况估值。`retailValue` 应用游戏的零售和当前市场系数。`inPlayerInventory`、`displayed` 和 `selectableByUid` 标记物品位置与可选性。实际成交以谈判区报价为准。 |
 | `api/client` | 当前顾客：需求(买入/卖出)、buyingIdList/buyingTagList、谈判中物品、玩家出价物品、心理状态 |
 | `api/queue` | 排队顾客及买家的需求和预算 |
 | `api/bargain` | 6 种议价方式各自的可用性、每档成功率与顾客离场概率 |
@@ -48,6 +48,8 @@ Windows 上推荐使用仓库根的 `build.ps1`（自动解析 dotnet 与 Manage
 | `api/newgame` | 原生开局、难度、特质目录及当前选择 |
 | `api/day_summary` | 日结数据：现金、销售统计(salesToday/totalSales/stockSpent 等)、服务费用明细与夜间总费用、租金/贷款倒计时 |
 | `api/save_status` | 当前槽位的游戏原生文件完整性检查、必要存档键和已写入的日期与现金 |
+| `api/equipment` | 可读的自有设备、养殖槽内容、储水、饲料和鱼的当前状态 |
+| `api/sale_interests` | 当前及候场买家对自有批次的原生兴趣，按物品 UID 返回。最终成交仍受原生报价、预算与交易状态限制 |
 | `api/debug/inventory` | 背包调试信息 |
 | `api/debug/grids` | 各物品栏网格状态调试 |
 | `api/debug/zones` | 顾客展示区、谈判区、背包等六个区域的物品调试 |
@@ -71,6 +73,8 @@ Windows 上推荐使用仓库根的 `build.ps1`（自动解析 dotnet 与 Manage
 ### 物品与交易
 - `select_item {"uid": <uid>}` — 把指定一摞物品移入谈判区。也可传 `id` 按物品标识选取首个匹配项
 - `display_item {"uid": <uid>}` — 开门前把指定一摞自有货物放入展示柜
+- `move_owned_item` — 根据 UID 移动自有物品，以原生格位规则判断能否放进背包或指定养殖设备
+- `use_owned_item_on` — 对另一件自有物品执行游戏允许的原生物品互动
 - `unselect_item` — 把谈判区物品移回
 - `buy_from_table` / `buy_all_from_table` — 按当前谈判价买入（单个/全部）
 - `sell_from_table {"id": <itemId>}` / `sell_all_from_table` — 卖出
@@ -100,7 +104,7 @@ Windows 上推荐使用仓库根的 `build.ps1`（自动解析 dotnet 与 Manage
 
 ## MCP 与 Harness 接入（M4，已验收）
 
-`tools/mcp_server.py` 是仅使用 Python 标准库的 stdio MCP 薄封装，把现有 HTTP API 暴露为 38 个标准工具。客户端配置、工具清单、调用示例和典型玩法 Prompt 见 `HARNESS.md`。其他语言也可跳过 MCP，直接连接语言无关的 HTTP+JSON API。
+`tools/mcp_server.py` 是仅使用 Python 标准库的 stdio MCP 薄封装，把现有 HTTP API 暴露为 42 个标准工具。客户端配置、工具清单、调用示例和典型玩法 Prompt 见 `HARNESS.md`。其他语言也可跳过 MCP，直接连接语言无关的 HTTP+JSON API。
 
 2026-11-28 使用官方 Python MCP SDK 完成真实验收：协议 `2025-11-25`，通过 stdio 调用适配器，从主菜单开局并经营完整 1 天，买入 5 件、卖出 4 件、执行 2 次加价议价；日结 `salesToday=108`、`stockSpent=95`、现金 `763`，随后睡觉进入下一天。结果保存在 `tools/mcp_regression_last.json`。本轮真实对话选项仍未出现（`choices=0`）。
 

@@ -165,6 +165,8 @@ namespace AIBridge
                 case "api/calendar": return Ok(BuildCalendar());
                 case "api/wanted": return Ok(BuildWanted());
                 case "api/commissions": return Ok(BuildCommissions());
+                case "api/equipment": return Ok(BuildEquipment());
+                case "api/sale_interests": return Ok(BuildSaleInterests());
                 // Same in-game implementation as the "mod-scan ai_bridge" console command.
                 case "api/modscan": return Ok(new JObject { ["mod"] = "ai_bridge", ["report"] = ModSecurityDebug.Scan("ai_bridge") });
                 case "api/debug/inventory": return Ok(BuildDebugInventory());
@@ -210,6 +212,7 @@ namespace AIBridge
             o["startScenarioId"] = ps.startScenarioId;
             o["difficultyId"] = ps.difficultyId;
             o["storeState"] = Safe(() => ps.storeState.ToString());
+            o["displayCaseIntroduced"] = ps.isDisplayCaseIntroduced;
             o["cash"] = Safe(() => ps.GetCash());
             o["wildFavor"] = ps.wildFavor;
             o["dayUntilRent"] = ps.dayUntilRent;
@@ -223,6 +226,9 @@ namespace AIBridge
             o["propertyPaid"] = ps.IsPropertyPaid;
             o["propertyBoughtAt"] = ps.IsPropertyPaid ? (int?)ps.propertyBoughtAt : null;
             o["mortgagePaymentsRemaining"] = ps.isPayingMortgage ? (int?)ps.mortgageWeekLeft : null;
+            o["propertyCashPrice"] = Safe(() => ps.GetStoreBuyPrice(false));
+            o["remainingMortgagePaymentsValue"] = ps.isPayingMortgage
+                ? Math.Max(0, ps.mortgageWeekLeft) * (long)ps.mortgageWeeklyPayment : 0L;
             o["runNumber"] = ps.runNumber;
             o["attractiveness"] = Safe(() => ps.GetCurrentStoreAttractiveness());
             o["totalEstimatedValue"] = Safe(() => ps.GetTotalEstimatedValue());
@@ -376,11 +382,96 @@ namespace AIBridge
             emp.backInvinvElement, emp.showcaseElement
         };
 
+        private static GameItem FindOwnedItem(EmporiumEntry emp, int uid) =>
+            emp.GetAllOwnedItems().FirstOrDefault(item => item != null && item.GetUniqueID() == uid);
+
+        private static JObject BuildEquipment()
+        {
+            var rows = new JArray();
+            var emp = EmporiumEntry.Instance;
+            if (emp != null && MainMenuUIController.Instance == null)
+            {
+                foreach (var unit in emp.GetAllOwnedItems().Where(item => item?.identifier == "ras"))
+                {
+                    var tank = MachineRAS.GetTankGrid(unit);
+                    if (tank == null) continue;
+                    var water = MachineRAS.GetWaterSlot(unit)?.childItem;
+                    var feed = MachineRAS.GetDispenserSlot(unit)?.childItem;
+                    var stock = new JArray();
+                    int looseFeedKcal = 0;
+                    foreach (var item in tank.childItems)
+                    {
+                        var row = ItemToJson(item);
+                        if (AquacultureHelper.GetSpecies(item) != null)
+                        {
+                            row["liveStock"] = AquacultureHelper.IsLiveStock(item);
+                            row["stage"] = AquacultureHelper.GetStage(item).ToString();
+                            row["weightGrams"] = AquacultureHelper.GetWeightGrams(item);
+                            row["health"] = AquacultureHelper.GetHealth(item);
+                            row["hunger"] = AquacultureHelper.GetHunger(item);
+                            row["waterNeedMl"] = AquacultureHelper.GetWaterNeedMl(item);
+                        }
+                        if (IndustrialFishFeedHelper.IsFeed(item))
+                            looseFeedKcal += IndustrialFishFeedHelper.GetKcal(item);
+                        stock.Add(row);
+                    }
+                    rows.Add(new JObject
+                    {
+                        ["uid"] = unit.GetUniqueID(),
+                        ["id"] = unit.identifier,
+                        ["hasWater"] = MachineRAS.HasWater(unit),
+                        ["readyForCycle"] = MachineRAS.IsWorthRunning(unit),
+                        ["waterUid"] = water?.GetUniqueID(),
+                        ["waterMl"] = water != null ? AquacultureHelper.GetWaterMl(water) : 0,
+                        ["waterCapacityMl"] = water != null ? WaterHelper.GetTotalCapacityML(water) : 0,
+                        ["waterNeededMl"] = AquacultureHelper.GetTotalWaterNeedMl(tank),
+                        ["wastePercent"] = water != null ? AquacultureHelper.GetWastePercent(water) : 0,
+                        ["dispenserUid"] = feed?.GetUniqueID(),
+                        ["looseFeedKcal"] = looseFeedKcal,
+                        ["tank"] = stock
+                    });
+                }
+            }
+            return new JObject { ["machines"] = rows };
+        }
+
         private static JObject BuildClient()
         {
             if (!PlayerStore.IsInstanceExist() || !PlayerStore.Instance.IsClientPresent())
                 return new JObject { ["present"] = false };
             return BuildClientSummary(PlayerStore.Instance);
+        }
+
+        private static JObject BuildSaleInterests()
+        {
+            var result = new JObject { ["current"] = JValue.CreateNull(), ["waiting"] = new JArray() };
+            var emp = EmporiumEntry.Instance;
+            if (emp == null || !PlayerStore.IsInstanceExist() || MainMenuUIController.Instance != null)
+                return result;
+            var ps = PlayerStore.Instance;
+            var items = NegotiationSources(emp)
+                .Where(grid => grid != null).SelectMany(grid => grid.childItems)
+                .Where(item => item != null && GeneralHelper.IsItemOwned(item))
+                .GroupBy(item => item.GetUniqueID()).Select(group => group.First()).ToList();
+
+            JObject Describe(StoreClient client)
+            {
+                var row = new JObject { ["id"] = client.identifier, ["intent"] = client.clientIntent.ToString(),
+                    ["budget"] = Safe(() => client.GetBudget()) };
+                AddBuyingDemand(row, client);
+                row["acceptedUids"] = new JArray(items.Where(item => client.IsClientBuyingThisItem(item))
+                    .Select(item => item.GetUniqueID()));
+                return row;
+            }
+
+            var current = ps.currentClientInstance?.GetClientBlueprint();
+            if (ps.IsClientPresent() && current != null && current.IsClientBuying())
+                result["current"] = Describe(current);
+            var manager = ps.storeClientManager;
+            if (manager != null)
+                result["waiting"] = new JArray(manager.GetClientStack().Where(client => client != null && client.IsClientBuying())
+                    .Select(Describe));
+            return result;
         }
 
         // Bargain option availability + success odds for the current client.
@@ -756,7 +847,6 @@ namespace AIBridge
                 o["isWanted"] = Safe(() => client.IsWanted());
                 o["isBargainAvailable"] = client.isBargainAvailable;
                 o["isBusinessComplete"] = client.isBusinessComplete;
-                o["buyPriceModifier"] = JToken.FromObject(client.buyPriceModifier);
                 o["sellPriceModifier"] = JToken.FromObject(client.sellPriceModifier);
                 AddBuyingDemand(o, client);
             }
@@ -817,6 +907,8 @@ namespace AIBridge
 
         private static void AddBuyingDemand(JObject o, StoreClient client)
         {
+            o["buyPriceModifier"] = client.buyPriceModifier;
+            o["requiresVariety"] = client.isRequireVariety;
             o["buyingIdList"] = new JArray(client.clientBuyingIdList?.Where(id => !string.IsNullOrEmpty(id))
                 ?? Enumerable.Empty<string>());
             o["buyingTagList"] = new JArray(client.clientBuyingTagList?.Where(tag => !string.IsNullOrEmpty(tag))
@@ -834,6 +926,8 @@ namespace AIBridge
                 ["baseValue"] = item.GetBaseValue(),
                 ["negotiatedValue"] = item.GetNegociatedValue(),
                 ["refreshedValue"] = Safe(() => item.GetRefreshedValue()),
+                ["conditionValue"] = Safe(() => item.GetCurrentValue(false, true, false, false, 0)),
+                ["retailValue"] = Safe(() => item.GetCurrentValue(true, true, true, true, 0)),
                 ["owned"] = PlayerStore.IsInstanceExist() &&
                             PlayerStore.Instance.IsPlayerOwnThisItem(item.identifier)
             };
@@ -848,6 +942,17 @@ namespace AIBridge
             }
             catch { }
             o["tags"] = tags;
+            if (item.IsTag("LIQUID_CONTAINER_TAG"))
+            {
+                o["liquidVolumeMl"] = Safe(() => WaterHelper.GetTotalVolume(item) / 1000);
+                o["waterPurity"] = Safe(() => WaterHelper.GetWaterPurity(item));
+            }
+            if (item.identifier == "portable_water_purifier")
+                o["remainingDurability"] = Safe(() => DurabilityHelper.GetRealDurability(item));
+            if (item.IsTag(AquacultureHelper.FISH_ITEM_TAG))
+                o["liveFish"] = Safe(() => AquacultureHelper.IsLiveStock(item));
+            if (IndustrialFishFeedHelper.IsFeed(item))
+                o["feedKcal"] = Safe(() => IndustrialFishFeedHelper.GetKcal(item));
             // item types (HOUSEHOLD_GOOD etc.) so market-event price effects
             // (NegociationData.itemType) can be matched against inventory
             o["itemTypes"] = Safe(() => item.itemTypes);
@@ -1075,6 +1180,63 @@ namespace AIBridge
                     if (slot == null || slot.numTransfer <= 0 || slot.TryAcceptOnce(item.unitCount) <= 0)
                         return (409, Err("showcase cannot accept this item"));
                     result = "displayed: " + item.identifier;
+                    break;
+                }
+
+                case "move_owned_item": {
+                    int uid = cmd.Value<int?>("uid") ?? -1;
+                    if (uid < 0) return (400, Err("move_owned_item requires uid"));
+                    if (ps.IsClientPresent())
+                        return (409, Err("finish serving the current customer first"));
+                    var emp = EmporiumEntry.Instance;
+                    if (emp == null) return (409, Err("no emporium scene"));
+                    var item = FindOwnedItem(emp, uid);
+                    if (item == null) return (404, Err("owned item not found"));
+                    var destination = cmd.Value<string>("destination");
+                    GameInventory grid;
+                    if (destination == "inventory")
+                    {
+                        grid = emp.invElement;
+                    }
+                    else
+                    {
+                        int machineUid = cmd.Value<int?>("machineUid") ?? -1;
+                        if (machineUid < 0 || machineUid == uid) return (400, Err("a different machineUid is required"));
+                        var machine = FindOwnedItem(emp, machineUid);
+                        if (machine?.identifier != "ras") return (404, Err("owned compatible machine not found"));
+                        switch (destination)
+                        {
+                            case "tank": grid = MachineRAS.GetTankGrid(machine); break;
+                            case "water": grid = MachineRAS.GetWaterSlot(machine); break;
+                            case "dispenser": grid = MachineRAS.GetDispenserSlot(machine); break;
+                            case "butcher": grid = MachineRAS.GetButcherSlot(machine); break;
+                            default: return (400, Err("unknown equipment destination"));
+                        }
+                    }
+                    if (grid == null || item.parentInventory == grid)
+                        return (409, Err("unavailable destination or item is already there"));
+                    var slot = grid.TryFindOneValidInventorySlot(item);
+                    if (slot == null || slot.numTransfer <= 0 || slot.TryAcceptOnce(item.unitCount) <= 0)
+                        return (409, Err("destination refused this item"));
+                    result = "moved " + item.identifier + " to " + destination;
+                    break;
+                }
+
+                case "use_owned_item_on": {
+                    int uid = cmd.Value<int?>("uid") ?? -1;
+                    int targetUid = cmd.Value<int?>("targetUid") ?? -1;
+                    if (uid < 0 || targetUid < 0 || uid == targetUid)
+                        return (400, Err("two different item UIDs are required"));
+                    if (ps.IsClientPresent())
+                        return (409, Err("finish serving the current customer first"));
+                    var emp = EmporiumEntry.Instance;
+                    if (emp == null) return (409, Err("no emporium scene"));
+                    var item = FindOwnedItem(emp, uid);
+                    var target = FindOwnedItem(emp, targetUid);
+                    if (item == null || target == null) return (404, Err("owned item not found"));
+                    if (!item.CanTarget(target)) return (409, Err("the game does not allow this item use"));
+                    item.Target(target);
+                    result = "used " + item.identifier + " on " + target.identifier;
                     break;
                 }
 
