@@ -27,6 +27,8 @@ QUERIES = {
     "get_commissions": ("/api/commissions", "Read active faction commissions: requested items, rewards and deadlines."),
     "get_equipment": ("/api/equipment", "Read owned aquaculture equipment, tank contents and operating state."),
     "get_sale_interests": ("/api/sale_interests", "Read which owned lots each current or waiting buyer is interested in according to the game. The negotiated quote remains authoritative."),
+    "get_label_editor": ("/api/label_editor", "Read the current owned item's native label categories and choices after using a labeler on it."),
+    "get_security_record": ("/api/security_record", "Read the game’s evidence level, recorded crimes and projected sentence."),
 }
 
 ACTIONS = {
@@ -59,6 +61,14 @@ ACTIONS = {
         "uid": {"type": "integer", "minimum": 0},
         "targetUid": {"type": "integer", "minimum": 0},
     }, ["uid", "targetUid"]),
+    "set_item_label": ("set_item_label", "Choose a native label for the specified item in the open label editor.", {
+        "uid": {"type": "integer", "minimum": 0},
+        "category": {"type": "string"},
+        "label": {"type": "string"},
+    }, ["uid", "category", "label"]),
+    "close_label_editor": ("close_label_editor", "Close the open label editor for the specified item.", {
+        "uid": {"type": "integer", "minimum": 0},
+    }, ["uid"]),
     "buy_from_table": ("buy_from_table", "Buy the currently negotiated customer item.", {}, []),
     "buy_all_from_table": ("buy_all_from_table", "Buy all currently offered customer items.", {}, []),
     "sell_from_table": ("sell_from_table", "Sell the currently negotiated player item; optionally specify its id.", {

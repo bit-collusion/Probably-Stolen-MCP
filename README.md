@@ -4,7 +4,7 @@
 
 - 监听地址：`http://127.0.0.1:39777/`（仅本机回环，不对外开放）
 - 所有接口返回 JSON；读取用 GET，动作用 POST `api/action`，body 为 `{"action": "<name>", ...}`
-- MCP 适配器暴露 42 个标准工具。任意语言也可以直接调用 HTTP API。
+- MCP 适配器暴露 46 个标准工具。任意语言也可以直接调用 HTTP API。
 - 本仓库不包含游戏程序、专有 DLL 或编译后的 Mod；游戏需自行购买
 
 > **AI 协作者注意**：接手本项目前请先读 [`HANDOFF.md`](HANDOFF.md)（冷启动交接报告：环境路径、常用命令、已修复的坑、机制结论与下一步方向），再读 `docs/KNOWLEDGE.md`（游戏机制知识库）。
@@ -50,6 +50,8 @@ Windows 上推荐使用仓库根的 `build.ps1`（自动解析 dotnet 与 Manage
 | `api/save_status` | 当前槽位的游戏原生文件完整性检查、必要存档键和已写入的日期与现金 |
 | `api/equipment` | 可读的自有设备、养殖槽内容、储水、饲料和鱼的当前状态 |
 | `api/sale_interests` | 当前及候场买家对自有批次的原生兴趣，按物品 UID 返回。最终成交仍受原生报价、预算与交易状态限制 |
+| `api/label_editor` | 标签编辑器正在处理的自有物品、当前标签及可选标签 |
+| `api/security_record` | 游戏原生的证据等级、记录数、记录总值和预计处分 |
 | `api/debug/inventory` | 背包调试信息 |
 | `api/debug/grids` | 各物品栏网格状态调试 |
 | `api/debug/zones` | 顾客展示区、谈判区、背包等六个区域的物品调试 |
@@ -75,6 +77,7 @@ Windows 上推荐使用仓库根的 `build.ps1`（自动解析 dotnet 与 Manage
 - `display_item {"uid": <uid>}` — 开门前把指定一摞自有货物放入展示柜
 - `move_owned_item` — 根据 UID 移动自有物品，以原生格位规则判断能否放进背包或指定养殖设备
 - `use_owned_item_on` — 对另一件自有物品执行游戏允许的原生物品互动
+- `set_item_label` / `close_label_editor` — 在原生标签界面为指定 UID 选择标签或关闭编辑器
 - `unselect_item` — 把谈判区物品移回
 - `buy_from_table` / `buy_all_from_table` — 按当前谈判价买入（单个/全部）
 - `sell_from_table {"id": <itemId>}` / `sell_all_from_table` — 卖出
@@ -104,7 +107,7 @@ Windows 上推荐使用仓库根的 `build.ps1`（自动解析 dotnet 与 Manage
 
 ## MCP 与 Harness 接入（M4，已验收）
 
-`tools/mcp_server.py` 是仅使用 Python 标准库的 stdio MCP 薄封装，把现有 HTTP API 暴露为 42 个标准工具。客户端配置、工具清单、调用示例和典型玩法 Prompt 见 `HARNESS.md`。其他语言也可跳过 MCP，直接连接语言无关的 HTTP+JSON API。
+`tools/mcp_server.py` 是仅使用 Python 标准库的 stdio MCP 薄封装，把现有 HTTP API 暴露为 46 个标准工具。客户端配置、工具清单、调用示例和典型玩法 Prompt 见 `HARNESS.md`。其他语言也可跳过 MCP，直接连接语言无关的 HTTP+JSON API。
 
 2026-11-28 使用官方 Python MCP SDK 完成真实验收：协议 `2025-11-25`，通过 stdio 调用适配器，从主菜单开局并经营完整 1 天，买入 5 件、卖出 4 件、执行 2 次加价议价；日结 `salesToday=108`、`stockSpent=95`、现金 `763`，随后睡觉进入下一天。结果保存在 `tools/mcp_regression_last.json`。本轮真实对话选项仍未出现（`choices=0`）。
 

@@ -25,6 +25,10 @@ namespace AIBridge
             typeof(GameOverUIManager).GetField("endingId",
                 BindingFlags.NonPublic | BindingFlags.Instance);
 
+        private static readonly FieldInfo labelEditorItemField =
+            typeof(LabelerUIManager).GetField("curItem",
+                BindingFlags.NonPublic | BindingFlags.Instance);
+
         private static EndOfDayUIManager confirmedSleepPanel;
         private static int confirmedSleepDay;
 
@@ -167,6 +171,8 @@ namespace AIBridge
                 case "api/commissions": return Ok(BuildCommissions());
                 case "api/equipment": return Ok(BuildEquipment());
                 case "api/sale_interests": return Ok(BuildSaleInterests());
+                case "api/label_editor": return Ok(BuildLabelEditor());
+                case "api/security_record": return Ok(BuildSecurityRecord());
                 // Same in-game implementation as the "mod-scan ai_bridge" console command.
                 case "api/modscan": return Ok(new JObject { ["mod"] = "ai_bridge", ["report"] = ModSecurityDebug.Scan("ai_bridge") });
                 case "api/debug/inventory": return Ok(BuildDebugInventory());
@@ -384,6 +390,59 @@ namespace AIBridge
 
         private static GameItem FindOwnedItem(EmporiumEntry emp, int uid) =>
             emp.GetAllOwnedItems().FirstOrDefault(item => item != null && item.GetUniqueID() == uid);
+
+        private static GameItem GetLabelEditorItem(LabelerUIManager editor)
+        {
+            if (editor == null || editor.panel == null || !editor.panel.activeInHierarchy)
+                return null;
+            var item = labelEditorItemField?.GetValue(editor) as GameItem;
+            var emp = EmporiumEntry.Instance;
+            return item != null && emp != null && ReferenceEquals(FindOwnedItem(emp, item.GetUniqueID()), item)
+                ? item : null;
+        }
+
+        private static JObject BuildLabelEditor()
+        {
+            var editor = LabelerUIManager.Instance;
+            var item = GetLabelEditorItem(editor);
+            if (item == null) return new JObject { ["open"] = false };
+            var fields = new JArray();
+            foreach (var element in editor.verticalLayoutGroup.GetComponentsInChildren<LabelerElement>())
+            {
+                string category = element.GetCategory();
+                var conditions = ItemConditionList.conditionLookup[category];
+                fields.Add(new JObject
+                {
+                    ["category"] = category,
+                    ["selected"] = element.GetSelectedConditionIdentifier(),
+                    ["choices"] = new JArray(conditions.Select((condition, index) => new JObject
+                    {
+                        ["id"] = condition.identifier,
+                        ["text"] = element.dropdown.options[index].text,
+                        ["valueModifier"] = condition.modValue
+                    }))
+                });
+            }
+            return new JObject { ["open"] = true, ["uid"] = item.GetUniqueID(), ["fields"] = fields };
+        }
+
+        private static JObject BuildSecurityRecord()
+        {
+            if (!PlayerStore.IsInstanceExist() || MainMenuUIController.Instance != null)
+                return new JObject { ["available"] = false };
+            var store = PlayerStore.Instance;
+            var security = store.secData;
+            if (security == null) return new JObject { ["available"] = false };
+            return new JObject
+            {
+                ["available"] = true,
+                ["introduced"] = store.isSecurityRecordIntroduced,
+                ["evidenceLevel"] = security.evidenceLevel,
+                ["crimeCount"] = security.GetCrimeCount(),
+                ["totalCrimeValue"] = security.GetTotalCrimeValue(),
+                ["projectedSentence"] = security.GetProjectedSentence()
+            };
+        }
 
         private static JObject BuildEquipment()
         {
@@ -1227,16 +1286,53 @@ namespace AIBridge
                     int targetUid = cmd.Value<int?>("targetUid") ?? -1;
                     if (uid < 0 || targetUid < 0 || uid == targetUid)
                         return (400, Err("two different item UIDs are required"));
-                    if (ps.IsClientPresent())
-                        return (409, Err("finish serving the current customer first"));
                     var emp = EmporiumEntry.Instance;
                     if (emp == null) return (409, Err("no emporium scene"));
                     var item = FindOwnedItem(emp, uid);
                     var target = FindOwnedItem(emp, targetUid);
                     if (item == null || target == null) return (404, Err("owned item not found"));
+                    if (ps.IsClientPresent() && (!item.IsTag(LabelerHelper.LABELER_TAG)
+                        || !ReferenceEquals(target.parentInventory, emp.invElement)))
+                        return (409, Err("during a visit, label only an owned item in the player's inventory"));
                     if (!item.CanTarget(target)) return (409, Err("the game does not allow this item use"));
                     item.Target(target);
                     result = "used " + item.identifier + " on " + target.identifier;
+                    break;
+                }
+
+                case "set_item_label":
+                case "close_label_editor": {
+                    var editor = LabelerUIManager.Instance;
+                    var item = GetLabelEditorItem(editor);
+                    int uid = cmd.Value<int?>("uid") ?? -1;
+                    if (uid < 0) return (400, Err("expected the editor item uid"));
+                    if (item == null || item.GetUniqueID() != uid)
+                        return (409, Err("the specified owned item is not in the label editor"));
+                    if (action == "close_label_editor")
+                    {
+                        editor.CloseUI();
+                        result = "closed label editor";
+                        break;
+                    }
+                    if (ps.IsClientPresent() && !ReferenceEquals(item.parentInventory, EmporiumEntry.Instance.invElement))
+                        return (409, Err("return the item to the player's inventory before changing its label"));
+                    string category = cmd.Value<string>("category");
+                    string label = cmd.Value<string>("label");
+                    if (string.IsNullOrEmpty(category) || string.IsNullOrEmpty(label))
+                        return (400, Err("category and label are required"));
+                    var element = editor.verticalLayoutGroup.GetComponentsInChildren<LabelerElement>()
+                        .FirstOrDefault(field => field.GetCategory() == category);
+                    if (element == null || !ItemConditionList.conditionLookup.TryGetValue(category, out var choices))
+                        return (400, Err("label category is not editable on this item"));
+                    int index = choices.FindIndex(choice => choice.identifier == label);
+                    if (index < 0 || index >= element.dropdown.options.Count)
+                        return (400, Err("label is not offered for this category"));
+                    if (element.dropdown.value != index)
+                    {
+                        element.dropdown.SetValueWithoutNotify(index);
+                        element.OnDropdownValueChanged();
+                    }
+                    result = "selected label " + label;
                     break;
                 }
 

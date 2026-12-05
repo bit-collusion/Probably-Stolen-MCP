@@ -48,6 +48,8 @@ HTTP 服务仅监听本机回环地址，不开放局域网或公网。
 | `get_commissions` | 派系委托：需求物品、奖励与期限 |
 | `get_equipment` | 自有养殖设备、储水、投放物、鱼的体重与状态 |
 | `get_sale_interests` | 当前和候场买家的预算、同款限制及符合原生购买条件的自有批次 UID |
+| `get_label_editor` | 标签编辑器里的自有物品、可编辑字段及游戏提供的标签 |
+| `get_security_record` | 原生治安记录与预计处分 |
 
 `get_sale_interests` 返回 `current` 和按游戏队列排序的 `waiting`。每位买家的 `acceptedUids` 从柜台、背包、后仓及陈列柜等可参与谈判的自有批次中筛出。游戏允许买家通过专用规则选货，需求标签为空时也可能返回匹配批次。提交交易前请用谈判台上的原生报价核对预算。
 
@@ -67,7 +69,9 @@ HTTP 服务仅监听本机回环地址，不开放局域网或公网。
 
 ### 设备与物品互动
 
-`move_owned_item` 需要物品 UID 和目的地。可选目的地为 `inventory`、`tank`、`water`、`dispenser` 或 `butcher`。设备目的地还需传入 `machineUid`。`use_owned_item_on` 需要物品和目标两个不同的自有 UID。动作沿用原生格位和互动检查，请在没有顾客正接受服务时使用。
+`move_owned_item` 需要物品 UID 和目的地。可选目的地为 `inventory`、`tank`、`water`、`dispenser` 或 `butcher`。设备目的地还需传入 `machineUid`。`use_owned_item_on` 需要物品和目标两个不同的自有 UID。动作沿用原生格位和互动检查。顾客在场时，可用标签打印机编辑留在背包里的货物。
+
+用 `use_owned_item_on` 将自有标签打印机用到目标货物上。用 `get_label_editor` 读取目标 `uid`、字段 `category` 和该字段 `choices` 中的标签 `id`。将三者作为 `uid`、`category`、`label` 传给 `set_item_label`，随后用 `close_label_editor` 关闭界面。标签使用游戏原生回调。选项的 `text` 对应游戏界面，`valueModifier` 是条件记录的内部字段。用 `get_inventory` 和谈判台报价核对实际估值，交易后用 `get_security_record` 观察游戏记下的结果。
 
 ### 对话
 
